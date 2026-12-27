@@ -1,0 +1,6 @@
+{
+  "name": "RMPS Cricket Live",
+  "description": "Live ODI cricket score projection, chase winner prediction, danger/safe zone, and winning over broadcast overlay for YouTube live streams.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

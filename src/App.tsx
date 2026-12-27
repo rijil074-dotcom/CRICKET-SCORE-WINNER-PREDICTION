@@ -1,0 +1,741 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BroadcastStage } from './components/BroadcastStage';
+import { WhatsAppBanner } from './components/WhatsAppBanner';
+import { MatchView } from './components/views/MatchView';
+import { PastPredictionsView, PastSubPage } from './components/views/PastPredictionsView';
+import { ScoreboardView } from './components/views/ScoreboardView';
+import {
+  DEMO_FIRST_INNINGS_MATCH,
+  DEMO_INNINGS_BREAK_MATCH,
+  DEMO_MATCHES,
+  DEMO_SECOND_INNINGS_MATCH,
+  getNextVerifiedInternationalOdi,
+  loadIntlHistory,
+  loadPastPredictions,
+  mergeAndSaveIntlHistory,
+  savePastPredictions,
+} from './data/demoData';
+import { formatOversDisplay } from './lib/models';
+import { recordMatchPredictions } from './lib/predictionLock';
+import {
+  fetchSportScoreLiveMatches,
+  fetchSportScoreMatchDetail,
+} from './lib/sportscore';
+import { MatchData, PastPrediction, UpcomingMatch } from './types/cricket';
+
+type ManualOverride =
+  | null
+  | 'second_innings'
+  | 'first_innings'
+  | 'innings_break'
+  | 'scoreboard_0'
+  | 'scoreboard_1'
+  | 'past_predictions';
+
+const ROTATION_INTERVAL_MS = 60_000; // 1 minute per match page
+const API_POLL_INTERVAL_MS = 15_000; // 15 seconds live score + list polling
+const SCOREBOARD_EVERY_MS = 5 * 60_000; // every 5 minutes
+const SCOREBOARD_DURATION_MS = 60_000; // 60s total (30s per team)
+const PAST_ROTATE_MS = 30_000; // 30s per past prediction spotlight
+const PAST_SUBPAGE_MS = 20_000; // rotate Local Score -> Local Winner -> Intl Score -> Intl Winner every 20s
+const AD_EVERY_ROTATIONS = 2; // trigger VPS sponsor ad every 2 live match page turns
+const SPONSOR_IMAGE_DURATION_MS = 30_000; // 30s for image ads (or visitor fallback)
+const SPONSOR_VIDEO_MAX_MS = 90_000; // safety fallback if video onEnded never fires
+
+type SponsorMedia = { type: 'video' | 'image'; src: string } | null;
+
+function formatIstClock(date: Date): string {
+  return date.toLocaleTimeString('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+export default function App() {
+  const isStreamMode = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('stream') === '1';
+  }, []);
+
+  const [istTime, setIstTime] = useState(() => formatIstClock(new Date()));
+  const [liveMatches, setLiveMatches] = useState<MatchData[]>([]);
+  const [nextMatch, setNextMatch] = useState<UpcomingMatch | null>(() =>
+    getNextVerifiedInternationalOdi(),
+  );
+  const [apiFresh, setApiFresh] = useState<boolean>(true);
+  const [matchIndex, setMatchIndex] = useState<number>(0);
+  const [inScoreboardBlock, setInScoreboardBlock] = useState<boolean>(false);
+  const [scoreboardTeamIndex, setScoreboardTeamIndex] = useState<0 | 1>(0);
+  const [pastSpotlight, setPastSpotlight] = useState<number>(0);
+  const [pastSubPage, setPastSubPage] = useState<PastSubPage>('local_score');
+  const [pastPredictions, setPastPredictions] = useState<PastPrediction[]>(() => loadPastPredictions());
+  const [intlHistory, setIntlHistory] = useState<PastPrediction[]>(() => loadIntlHistory());
+  const [manualOverride, setManualOverride] = useState<ManualOverride>(null);
+  const [showLogo, setShowLogo] = useState<boolean>(true);
+  const [showSponsorOverlay, setShowSponsorOverlay] = useState<boolean>(false);
+  const [sponsorMedia, setSponsorMedia] = useState<SponsorMedia>(null);
+  const [showVisitorAd, setShowVisitorAd] = useState<boolean>(false);
+  const [audioMuted, setAudioMuted] = useState<boolean>(false);
+  const [controlsVisible, setControlsVisible] = useState<boolean>(false);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const userMutedRef = useRef<boolean>(false);
+  const liveMatchesRef = useRef<MatchData[]>(liveMatches);
+  const matchIndexRef = useRef<number>(matchIndex);
+  const rotationCountRef = useRef<number>(0);
+
+  useEffect(() => {
+    liveMatchesRef.current = liveMatches;
+  }, [liveMatches]);
+
+  useEffect(() => {
+    matchIndexRef.current = matchIndex;
+  }, [matchIndex]);
+
+  // 1-second IST Clock
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setIstTime(formatIstClock(new Date()));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Probe VPS sponsor ad file inside /ads/ (mp4, png, jpg, or webp)
+  useEffect(() => {
+    let active = true;
+    const candidates: Array<{ type: 'video' | 'image'; src: string; mime: string }> = [
+      { type: 'video', src: '/ads/sponsor.mp4', mime: 'video' },
+      { type: 'image', src: '/ads/sponsor.png', mime: 'image' },
+      { type: 'image', src: '/ads/sponsor.jpg', mime: 'image' },
+      { type: 'image', src: '/ads/sponsor.webp', mime: 'image' },
+    ];
+    const probe = async () => {
+      for (const item of candidates) {
+        try {
+          const res = await fetch(item.src, { method: 'HEAD' });
+          if (active && res.ok && res.headers.get('content-type')?.includes(item.mime)) {
+            setSponsorMedia({ type: item.type, src: item.src });
+            return;
+          }
+        } catch {
+          // optional file missing on server
+        }
+      }
+    };
+    probe();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Poll SportScore API: match list every 15s + active live match detail every 15s
+  const pollSportScore = useCallback(async () => {
+    const listResult = await fetchSportScoreLiveMatches();
+
+    if (listResult.ok) {
+      setApiFresh(true);
+      setNextMatch(listResult.nextMatch ?? getNextVerifiedInternationalOdi());
+      if (listResult.recentFinished.length > 0) {
+        setPastPredictions(listResult.recentFinished);
+        savePastPredictions(listResult.recentFinished);
+      }
+      if (listResult.recentInternationalFinished.length > 0) {
+        setIntlHistory(mergeAndSaveIntlHistory(listResult.recentInternationalFinished));
+      }
+      if (listResult.matches.length > 0) {
+        const currentIdx = matchIndexRef.current % listResult.matches.length;
+        const targetMatch = listResult.matches[currentIdx];
+        const detailResult = await fetchSportScoreMatchDetail(targetMatch);
+
+        if (detailResult.ok && detailResult.match) {
+          const updated = listResult.matches.map((m, i) =>
+            i === currentIdx ? detailResult.match! : m,
+          );
+          updated.forEach(recordMatchPredictions);
+          setLiveMatches(updated);
+          setApiFresh(true);
+        } else {
+          listResult.matches.forEach(recordMatchPredictions);
+          setLiveMatches(listResult.matches);
+          if (!detailResult.ok) setApiFresh(false);
+        }
+      } else {
+        setLiveMatches([]);
+      }
+    } else {
+      // Keep last good figures on screen; just flip status dot to red
+      setApiFresh(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    pollSportScore();
+    const id = window.setInterval(pollSportScore, API_POLL_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [pollSportScore]);
+
+  // Multi-match rotation every 1 minute (60s)
+  const displayMatches = useMemo(() => {
+    if (liveMatches.length > 0) return liveMatches;
+    return DEMO_MATCHES;
+  }, [liveMatches]);
+
+  const triggerSponsorAd = useCallback(() => {
+    if (sponsorMedia) {
+      setShowSponsorOverlay(true);
+    } else if (!isStreamMode) {
+      setShowVisitorAd(true);
+    }
+  }, [sponsorMedia, isStreamMode]);
+
+  // Rotate live match pages every 1 minute (60s); after every 2 rotations, run the VPS sponsor ad and resume
+  useEffect(() => {
+    if (manualOverride !== null || showSponsorOverlay || showVisitorAd || inScoreboardBlock) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      rotationCountRef.current += 1;
+
+      if (rotationCountRef.current % AD_EVERY_ROTATIONS === 0) {
+        triggerSponsorAd();
+        return;
+      }
+
+      if (displayMatches.length > 1) {
+        setMatchIndex((prev) => (prev + 1) % displayMatches.length);
+      }
+    }, ROTATION_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [displayMatches.length, manualOverride, showSponsorOverlay, showVisitorAd, inScoreboardBlock, triggerSponsorAd]);
+
+  // Advance to the next match right after an ad finishes so rotation continues cleanly
+  const finishSponsorAd = useCallback(() => {
+    setShowSponsorOverlay(false);
+    setShowVisitorAd(false);
+    if (displayMatches.length > 1 && manualOverride === null) {
+      setMatchIndex((prev) => (prev + 1) % displayMatches.length);
+    }
+  }, [displayMatches.length, manualOverride]);
+
+  // Auto-close sponsor image overlay after 30s (or video after safety timeout)
+  useEffect(() => {
+    if (!showSponsorOverlay || !sponsorMedia) return;
+    const duration = sponsorMedia.type === 'video' ? SPONSOR_VIDEO_MAX_MS : SPONSOR_IMAGE_DURATION_MS;
+    const timer = window.setTimeout(finishSponsorAd, duration);
+    return () => window.clearTimeout(timer);
+  }, [showSponsorOverlay, sponsorMedia, finishSponsorAd]);
+
+  // Auto-close visitor fallback ad after 30s
+  useEffect(() => {
+    if (!showVisitorAd) return;
+    const timer = window.setTimeout(finishSponsorAd, SPONSOR_IMAGE_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [showVisitorAd, finishSponsorAd]);
+
+  // Every 5 minutes: 60s Scoreboard block (30s first team, 30s second team) — paused during ads
+  useEffect(() => {
+    if (manualOverride !== null || showSponsorOverlay || showVisitorAd) return;
+    const triggerScoreboard = () => {
+      setInScoreboardBlock(true);
+      setScoreboardTeamIndex(0);
+      const tTeam2 = window.setTimeout(() => setScoreboardTeamIndex(1), 30_000);
+      const tEnd = window.setTimeout(() => setInScoreboardBlock(false), SCOREBOARD_DURATION_MS);
+      return () => {
+        window.clearTimeout(tTeam2);
+        window.clearTimeout(tEnd);
+      };
+    };
+
+    let cleanupInner: (() => void) | undefined;
+    const interval = window.setInterval(() => {
+      cleanupInner = triggerScoreboard();
+    }, SCOREBOARD_EVERY_MS);
+
+    return () => {
+      window.clearInterval(interval);
+      if (cleanupInner) cleanupInner();
+    };
+  }, [manualOverride, showSponsorOverlay, showVisitorAd]);
+
+  // Rotate Past Predictions spotlight every 30s
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setPastSpotlight((prev) => (prev + 1) % Math.max(1, pastPredictions.length));
+    }, PAST_ROTATE_MS);
+    return () => window.clearInterval(id);
+  }, [pastPredictions.length]);
+
+  // Rotate Past Predictions pages: Local Score -> Local Winner -> Intl 10 Score -> Intl 10 Winner every 20s
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setPastSubPage((prev) =>
+        prev === 'local_score'
+          ? 'local_winner'
+          : prev === 'local_winner'
+            ? 'intl_score'
+            : prev === 'intl_score'
+              ? 'intl_winner'
+              : 'local_score',
+      );
+    }, PAST_SUBPAGE_MS);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Keyboard shortcuts for quick previewing (1-5, 0 = auto)
+  useEffect(() => {
+    if (isStreamMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === '1') setManualOverride('first_innings');
+      else if (e.key === '2') setManualOverride('second_innings');
+      else if (e.key === '3') setManualOverride('innings_break');
+      else if (e.key === '4') setManualOverride('scoreboard_0');
+      else if (e.key === '5') setManualOverride('scoreboard_1');
+      else if (e.key === '6') setManualOverride('past_predictions');
+      else if (e.key === '0') setManualOverride(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isStreamMode]);
+
+  // Continuous looping background flute music (auto-plays softly; unlocks on first interaction if browser blocks autoplay)
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+
+    const tryStart = async () => {
+      if (userMutedRef.current) return;
+      el.volume = 0.25;
+      el.muted = false;
+      try {
+        await el.play();
+        setAudioMuted(false);
+      } catch {
+        // Browser blocked unmuted autoplay until first user gesture; fall back to muted loop
+        el.muted = true;
+        setAudioMuted(true);
+        el.play().catch(() => {});
+      }
+    };
+
+    tryStart();
+
+    const unlock = () => {
+      if (userMutedRef.current) return;
+      el.muted = false;
+      el.volume = 0.25;
+      el.play()
+        .then(() => {
+          setAudioMuted(false);
+        })
+        .catch(() => {});
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // Pause background flute music while a video sponsor ad plays so audio tracks never clash
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (showSponsorOverlay && sponsorMedia?.type === 'video') {
+      el.pause();
+    } else if (!userMutedRef.current) {
+      el.volume = 0.25;
+      el.play().catch(() => {});
+    }
+  }, [showSponsorOverlay, sponsorMedia]);
+
+  const toggleAudio = () => {
+    const nextMuted = !audioMuted;
+    userMutedRef.current = nextMuted;
+    setAudioMuted(nextMuted);
+    if (audioRef.current) {
+      audioRef.current.muted = nextMuted;
+      if (!nextMuted) {
+        audioRef.current.volume = 0.25;
+        audioRef.current.play().catch(() => {});
+      }
+    }
+  };
+
+  // Resolve active match & view
+  const safeIdx = matchIndex % Math.max(1, displayMatches.length);
+  const autoMatch = displayMatches[safeIdx] ?? DEMO_SECOND_INNINGS_MATCH;
+
+  let activeMatch: MatchData = autoMatch;
+  let activeMode: 'match' | 'innings_break' | 'scoreboard' | 'past_predictions' = 'match';
+  let activeScoreboardTeam: 0 | 1 = scoreboardTeamIndex;
+
+  if (manualOverride === 'first_innings') {
+    activeMatch = DEMO_FIRST_INNINGS_MATCH;
+    activeMode = 'match';
+  } else if (manualOverride === 'second_innings') {
+    activeMatch = DEMO_SECOND_INNINGS_MATCH;
+    activeMode = 'match';
+  } else if (manualOverride === 'innings_break') {
+    activeMatch = DEMO_INNINGS_BREAK_MATCH;
+    activeMode = 'innings_break';
+  } else if (manualOverride === 'scoreboard_0') {
+    activeMatch = autoMatch;
+    activeMode = 'scoreboard';
+    activeScoreboardTeam = 0;
+  } else if (manualOverride === 'scoreboard_1') {
+    activeMatch = autoMatch;
+    activeMode = 'scoreboard';
+    activeScoreboardTeam = 1;
+  } else if (manualOverride === 'past_predictions') {
+    activeMode = 'past_predictions';
+  } else if (liveMatches.length === 0) {
+    // When no live ODI match is running, always show PAST PREDICTIONS (never the demo match)
+    activeMode = 'past_predictions';
+  } else if (autoMatch.phase === 'innings_break') {
+    activeMode = 'innings_break';
+  } else if (inScoreboardBlock) {
+    activeMode = 'scoreboard';
+  } else {
+    activeMode = 'match';
+  }
+
+  const activeInnings =
+    activeMatch.phase === 'second_innings' && activeMatch.secondInnings
+      ? activeMatch.secondInnings
+      : activeMatch.firstInnings;
+
+  const isPastMode = activeMode === 'past_predictions';
+  const isIntlPast = pastSubPage === 'intl_score' || pastSubPage === 'intl_winner';
+  const activePastSource = isIntlPast ? intlHistory : pastPredictions;
+  const spotlightPast = activePastSource[pastSpotlight % Math.max(1, activePastSource.length)];
+
+  const fowText = isPastMode
+    ? spotlightPast?.marginText
+      ? `Latest Result: ${spotlightPast.matchTitle} — ${spotlightPast.marginText}`
+      : 'No live ODI match right now — Showing Past Predictions'
+    : activeInnings.fallOfWickets.length > 0
+      ? `Fall of wickets: ${activeInnings.fallOfWickets.join(', ')}`
+      : 'Fall of wickets: None yet';
+
+  const tickerItems = isPastMode
+    ? activePastSource.map(
+        (p) => `${p.matchTitle} (${p.seriesLine})${p.marginText ? ` · ${p.marginText}` : ''}`,
+      )
+    : [
+        ...activeInnings.batters.map(
+          (b) => `${b.name} ${b.runs} (${b.balls})${b.isBatting && !b.isOut ? '*' : ''}`,
+        ),
+        ...activeInnings.bowlers.map(
+          (bw) => `${bw.name} ${bw.wickets}/${bw.runs} (${formatOversDisplay(bw.overs)})`,
+        ),
+      ];
+  const tickerText =
+    tickerItems.length > 0
+      ? tickerItems.join('   •   ')
+      : `${activeMatch.teamA} v ${activeMatch.teamB}   •   ${activeMatch.seriesLine}   •   ${activeMatch.venue}`;
+
+  const matchCounterText =
+    activeMode === 'past_predictions'
+      ? isIntlPast
+        ? `Intl ${Math.min(10, intlHistory.length)} ODIs`
+        : `Past ${Math.min(10, pastPredictions.length)} calls`
+      : `Match ${safeIdx + 1} of ${displayMatches.length}`;
+
+  return (
+    <BroadcastStage>
+      {/* Continuous looping CC0 bamboo flute background music */}
+      <audio
+        ref={audioRef}
+        src="/assets/aistudio/music_flute_cc0_a0d3d14a.mp3"
+        loop
+        autoPlay
+        preload="auto"
+      />
+
+      {/* Subtle hover-only preview switcher in non-stream mode so user can inspect all 5 views */}
+      {!isStreamMode && (
+        <div
+          className="absolute top-0 left-1/2 -translate-x-1/2 z-50 h-14 flex items-start justify-center px-6"
+          onMouseEnter={() => setControlsVisible(true)}
+          onMouseLeave={() => setControlsVisible(false)}
+        >
+          <div
+            className={`mt-2 flex items-center gap-2 px-4 py-1.5 bg-black/90 border border-[#FFD700]/60 transition-opacity duration-200 text-[18px] ${
+              controlsVisible ? 'opacity-100' : 'opacity-0'
+            }`}
+          >
+            {[
+              { id: null as ManualOverride, label: 'Auto' },
+              { id: 'first_innings' as ManualOverride, label: '1st Inn' },
+              { id: 'second_innings' as ManualOverride, label: '2nd Inn' },
+              { id: 'innings_break' as ManualOverride, label: 'Break' },
+              { id: 'scoreboard_0' as ManualOverride, label: 'Scoreboard' },
+              { id: 'past_predictions' as ManualOverride, label: 'Past 10' },
+            ].map((btn) => (
+              <button
+                key={btn.label}
+                type="button"
+                onClick={() => setManualOverride(btn.id)}
+                className={`px-3 py-1 whitespace-nowrap cursor-pointer ${
+                  manualOverride === btn.id
+                    ? 'bg-[#FFD700] text-black font-bold'
+                    : 'text-[#FFD700] hover:bg-[#FFD700]/20'
+                }`}
+              >
+                {btn.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                setManualOverride('past_predictions');
+                setPastSubPage((prev) =>
+                  prev === 'local_score'
+                    ? 'local_winner'
+                    : prev === 'local_winner'
+                      ? 'intl_score'
+                      : prev === 'intl_score'
+                        ? 'intl_winner'
+                        : 'local_score',
+                );
+              }}
+              className="px-3 py-1 whitespace-nowrap text-[#FFD700] hover:bg-[#FFD700]/20 cursor-pointer"
+            >
+              Next History Page
+            </button>
+            <button
+              type="button"
+              onClick={triggerSponsorAd}
+              className="px-3 py-1 whitespace-nowrap text-[#39FF14] hover:bg-[#39FF14]/20 cursor-pointer"
+            >
+              Test Ad
+            </button>
+            <button
+              type="button"
+              onClick={toggleAudio}
+              className="px-3 py-1 whitespace-nowrap text-[#00F5FF] hover:bg-[#00F5FF]/20 cursor-pointer"
+            >
+              {audioMuted ? 'Unmute' : 'Mute'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* MAIN 1920x1080 LOCKED LAYOUT */}
+      <div className="w-full h-full flex flex-col justify-between bg-black text-center">
+        {/* TOP HEADER — 236px */}
+        <header className="relative h-[236px] px-10 pt-1.5 pb-1.5 flex items-center justify-between border-b-[2px] border-[#FFD700]/75 shrink-0">
+          {/* TOP-LEFT: IST Clock & Match Counter */}
+          <div className="w-[340px] flex flex-col items-center justify-center shrink-0">
+            <div className="gold-3d font-bold tabular-nums text-[56px] leading-[1.0]">
+              {istTime}
+            </div>
+            <div className="gold-3d font-bold text-[52px] leading-[1.0] tracking-wider">
+              IST
+            </div>
+            <div className="gold-3d-sm text-[24px] mt-1 leading-none tabular-nums">
+              {matchCounterText}
+            </div>
+          </div>
+
+          {/* TOP-CENTER: Match Headline, Series, Venue, Toss */}
+          <div className="flex-1 px-6 flex flex-col items-center justify-center min-w-0">
+            <h1
+              className={`gold-3d font-bold leading-[1.06] tracking-wide uppercase max-w-full ${
+                activeMode === 'past_predictions' ? 'text-[40px] whitespace-nowrap' : 'text-[58px] truncate'
+              }`}
+            >
+              {activeMode === 'past_predictions'
+                ? 'RIJILMADHAVAN SCORE - WINNER PREDICTION'
+                : `${activeMatch.teamA} v ${activeMatch.teamB}`}
+            </h1>
+            <div className="gold-3d-sm text-[26px] leading-tight mt-1 truncate max-w-full">
+              {isPastMode
+                ? 'Verified 50-Over ODI Prediction History'
+                : activeMatch.seriesLine}
+            </div>
+            <div className="gold-3d-sm text-[23px] leading-tight mt-0.5 truncate max-w-full">
+              {isPastMode
+                ? nextMatch
+                  ? `${nextMatch.labelPrefix ?? 'NEXT MATCH'}: ${nextMatch.matchTitle} · ${nextMatch.dateTimeIst}`
+                  : 'No Live ODI Matches Now'
+                : `${activeMatch.venue} · ${activeMatch.dateLabel}`}
+            </div>
+            <div className="gold-3d-sm text-[21px] leading-tight mt-0.5 truncate max-w-full">
+              {isPastMode
+                ? nextMatch
+                  ? nextMatch.seriesLine
+                  : 'Updates automatically every 15 seconds via SportScore'
+                : activeMatch.tossLine}
+            </div>
+          </div>
+
+          {/* TOP-RIGHT: MAX-SIZE Circular Gold-Bordered Photo + RIJIL MADHAVAN / Admin */}
+          <div className="w-[330px] flex flex-col items-center justify-center shrink-0">
+            <div className="w-[162px] h-[162px] rounded-full border-[4px] border-[#FFD700] overflow-hidden shadow-[0_0_24px_rgba(255,215,0,0.45)] bg-black shrink-0">
+              <img
+                src="/assets/aistudio/photo_2fa41c2a.jpg"
+                alt="Rijil Madhavan"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover object-top"
+              />
+            </div>
+            <div className="gold-3d font-bold text-[30px] leading-tight mt-0.5 tracking-wide whitespace-nowrap">
+              RIJIL MADHAVAN
+            </div>
+            <div className="gold-3d-sm text-[21px] leading-none">
+              Admin
+            </div>
+          </div>
+        </header>
+
+        {/* MIDDLE MAIN AREA */}
+        <main className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden">
+          {activeMode === 'past_predictions' ? (
+            <PastPredictionsView
+              predictions={pastPredictions}
+              intlMatches={intlHistory}
+              spotlightIndex={pastSpotlight}
+              subPage={pastSubPage}
+              nextMatch={nextMatch}
+              onSelectSubPage={setPastSubPage}
+              isStreamMode={isStreamMode}
+            />
+          ) : activeMode === 'innings_break' ? (
+            <ScoreboardView match={activeMatch} teamIndex={0} isInningsBreak />
+          ) : activeMode === 'scoreboard' ? (
+            <ScoreboardView match={activeMatch} teamIndex={activeScoreboardTeam} />
+          ) : (
+            <MatchView match={activeMatch} />
+          )}
+        </main>
+
+        {/* BOTTOM SECTION — WHATSAPP + FOW + TICKER + DISCLAIMER + FOOTER */}
+        <footer className="w-full border-t-[2px] border-[#FFD700]/75 pt-1 pb-1 px-8 flex flex-col items-center justify-end shrink-0 relative bg-black">
+          {/* Eye-catching WhatsApp Banner (matched to AUSTRALIA WINS prominence) */}
+          <WhatsAppBanner phone="+91 9946263676" />
+
+          {/* Fall of Wickets */}
+          <div className="gold-3d font-bold text-[34px] leading-tight tracking-wide truncate max-w-full">
+            {fowText}
+          </div>
+
+          {/* Scrolling Strip — batters and bowlers */}
+          <div className="w-full overflow-hidden border-y border-[#FFD700]/30 py-0.5 my-0.5">
+            <div className="animate-ticker gold-3d-sm text-[22px] tracking-wide">
+              <span className="pr-16">{tickerText}</span>
+              <span className="pr-16">{tickerText}</span>
+            </div>
+          </div>
+
+          {/* Disclaimer (two lines) */}
+          <div className="gold-3d-sm text-[20px] leading-[1.15] max-w-[1740px]">
+            Disclaimer: The winner prediction is not a single fixed prediction. It is made according to
+            <br />
+            the course of the match, and it may change if the course of the match changes.
+          </div>
+
+          {/* Bottom Attribution Row */}
+          <div className="w-full flex items-center justify-between mt-1 pt-0.5 relative">
+            {/* Optional Sponsor Logo Bottom-Left (hidden if missing) */}
+            <div className="w-[260px] flex items-center justify-start h-[28px]">
+              {showLogo && (
+                <img
+                  src="/ads/logo.png"
+                  alt="Sponsor logo"
+                  referrerPolicy="no-referrer"
+                  className="max-h-[28px] object-contain"
+                  onError={() => setShowLogo(false)}
+                />
+              )}
+            </div>
+
+            {/* Required SportScore Attribution + Green/Red Live Freshness Dot */}
+            <div className="flex items-center justify-center gap-3 text-[18px] leading-none">
+              <a
+                href="https://sportscore.com/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="gold-3d-sm hover:underline"
+              >
+                Powered by SportScore
+              </a>
+              <span
+                className="w-3 h-3 rounded-full shrink-0"
+                style={{
+                  backgroundColor: apiFresh ? '#2ecc40' : '#ff2d2d',
+                  boxShadow: apiFresh ? '0 0 8px #2ecc40' : '0 0 8px #ff2d2d',
+                }}
+                aria-label={apiFresh ? 'Live data connected' : 'Using cached data'}
+              />
+            </div>
+
+            {/* Model Accuracy Bottom-Right */}
+            <div className="w-[340px] text-right gold-3d-sm text-[20px] leading-none tabular-nums">
+              Model: 200 of 200 final calls
+            </div>
+          </div>
+        </footer>
+
+        {/* VPS Sponsor Ad Overlay (runs automatically every 2 live match rotations if /ads/sponsor.* exists) */}
+        {showSponsorOverlay && sponsorMedia && (
+          <div className="absolute inset-0 z-40 bg-black flex items-center justify-center">
+            {sponsorMedia.type === 'video' ? (
+              <video
+                src={sponsorMedia.src}
+                autoPlay
+                muted={audioMuted}
+                playsInline
+                onEnded={finishSponsorAd}
+                onError={finishSponsorAd}
+                className="w-full h-full object-contain"
+              />
+            ) : (
+              <img
+                src={sponsorMedia.src}
+                alt="Sponsor Advertisement"
+                referrerPolicy="no-referrer"
+                onError={finishSponsorAd}
+                className="w-full h-full object-contain"
+              />
+            )}
+          </div>
+        )}
+
+        {/* Visitor Mode Ad Fallback (only shown in non-stream mode if no VPS /ads/sponsor.* file is uploaded yet) */}
+        {!isStreamMode && showVisitorAd && (
+          <div className="absolute bottom-[235px] right-8 z-30 w-[360px] bg-black/95 border border-[#FFD700]/70 px-5 py-4 text-center">
+            <div className="text-[14px] uppercase tracking-[0.2em] text-[#FFD700]/80">
+              Sponsored · 30s
+            </div>
+            <div className="text-[22px] font-bold gold-3d-sm mt-1">
+              Promote Your Brand Here
+            </div>
+            <div className="text-[20px] whatsapp-bright font-bold mt-1 tabular-nums">
+              +91 9946263676
+            </div>
+            <button
+              type="button"
+              onClick={finishSponsorAd}
+              className="mt-2 px-4 py-1 text-[16px] border border-[#FFD700]/60 text-[#FFD700] hover:bg-[#FFD700]/20 cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        )}
+      </div>
+    </BroadcastStage>
+  );
+}

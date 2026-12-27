@@ -1,0 +1,12 @@
+MUSIC FILE — LICENSE NOTE
+
+File:     music_flute_cc0.mp3   (1 min 45 s, MP3, 128 kbps)
+Source:   Internet Archive — item "Bamboo Flute Music Bamboo Oye"
+          https://archive.org/details/bamboo-flute-music-bamboo-oye
+Track:    "Bamboo Flute Music-BambooOye.mp3" (4:41), trimmed to 1:45
+          (fade in 2 s, fade out 3 s)
+License:  CC0 1.0 Universal (public domain dedication)
+          https://creativecommons.org/publicdomain/zero/1.0/
+          No copyright. Free for any use, commercial or not. No credit required.
+
+Downloaded: 2026-12-27
