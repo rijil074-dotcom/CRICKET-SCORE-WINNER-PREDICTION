@@ -44,8 +44,10 @@ const SCOREBOARD_DURATION_MS = 60_000; // 60s total (30s per team)
 const PAST_ROTATE_MS = 30_000; // 30s per past prediction spotlight
 const PAST_SUBPAGE_MS = 20_000; // rotate Local Score -> Local Winner -> Intl Score -> Intl Winner every 20s
 const AD_EVERY_ROTATIONS = 2; // trigger VPS sponsor ad every 2 live match page turns
-const SPONSOR_IMAGE_DURATION_MS = 30_000; // 30s for image ads (or visitor fallback)
+const SPONSOR_IMAGE_DURATION_MS = 30_000; // 30s for image ads
 const SPONSOR_VIDEO_MAX_MS = 90_000; // safety fallback if video onEnded never fires
+const VISITOR_AD_INTERVAL_MS = 30_000; // PDF spec: every 30 s in visitor mode (never in ?stream=1)
+const VISITOR_AD_DISPLAY_MS = 15_000; // show visitor ad card for 15s per 30s cycle
 
 type SponsorMedia = { type: 'video' | 'image'; src: string } | null;
 
@@ -198,14 +200,14 @@ export default function App() {
 
   // Rotate live match pages every 1 minute (60s); after every 2 rotations, run the VPS sponsor ad and resume
   useEffect(() => {
-    if (manualOverride !== null || showSponsorOverlay || showVisitorAd || inScoreboardBlock) {
+    if (manualOverride !== null || showSponsorOverlay || inScoreboardBlock) {
       return;
     }
     const id = window.setInterval(() => {
       rotationCountRef.current += 1;
 
-      if (rotationCountRef.current % AD_EVERY_ROTATIONS === 0) {
-        triggerSponsorAd();
+      if (rotationCountRef.current % AD_EVERY_ROTATIONS === 0 && sponsorMedia) {
+        setShowSponsorOverlay(true);
         return;
       }
 
@@ -214,9 +216,19 @@ export default function App() {
       }
     }, ROTATION_INTERVAL_MS);
     return () => window.clearInterval(id);
-  }, [displayMatches.length, manualOverride, showSponsorOverlay, showVisitorAd, inScoreboardBlock, triggerSponsorAd]);
+  }, [displayMatches.length, manualOverride, showSponsorOverlay, inScoreboardBlock, sponsorMedia]);
 
-  // Advance to the next match right after an ad finishes so rotation continues cleanly
+  // Visitor mode only (!isStreamMode): show ad banner on open and re-trigger every 30s (exact PDF spec)
+  useEffect(() => {
+    if (isStreamMode) return;
+    setShowVisitorAd(true);
+    const id = window.setInterval(() => {
+      setShowVisitorAd(true);
+    }, VISITOR_AD_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [isStreamMode]);
+
+  // Advance to the next match right after a full-screen VPS sponsor ad finishes
   const finishSponsorAd = useCallback(() => {
     setShowSponsorOverlay(false);
     setShowVisitorAd(false);
@@ -233,12 +245,12 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [showSponsorOverlay, sponsorMedia, finishSponsorAd]);
 
-  // Auto-close visitor fallback ad after 30s
+  // Auto-hide corner visitor ad after 15s so scores stay unobstructed before next 30s cycle
   useEffect(() => {
     if (!showVisitorAd) return;
-    const timer = window.setTimeout(finishSponsorAd, SPONSOR_IMAGE_DURATION_MS);
+    const timer = window.setTimeout(() => setShowVisitorAd(false), VISITOR_AD_DISPLAY_MS);
     return () => window.clearTimeout(timer);
-  }, [showVisitorAd, finishSponsorAd]);
+  }, [showVisitorAd]);
 
   // Every 5 minutes: 60s Scoreboard block (30s first team, 30s second team) — paused during ads
   useEffect(() => {
@@ -718,7 +730,7 @@ export default function App() {
         {!isStreamMode && showVisitorAd && (
           <div className="absolute bottom-[235px] right-8 z-30 w-[360px] bg-black/95 border border-[#FFD700]/70 px-5 py-4 text-center">
             <div className="text-[14px] uppercase tracking-[0.2em] text-[#FFD700]/80">
-              Sponsored · 30s
+              Sponsored
             </div>
             <div className="text-[22px] font-bold gold-3d-sm mt-1">
               Promote Your Brand Here
@@ -728,7 +740,7 @@ export default function App() {
             </div>
             <button
               type="button"
-              onClick={finishSponsorAd}
+              onClick={() => setShowVisitorAd(false)}
               className="mt-2 px-4 py-1 text-[16px] border border-[#FFD700]/60 text-[#FFD700] hover:bg-[#FFD700]/20 cursor-pointer"
             >
               Close
