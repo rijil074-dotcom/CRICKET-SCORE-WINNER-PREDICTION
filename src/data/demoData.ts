@@ -52,7 +52,7 @@ export const DEMO_SECOND_INNINGS_MATCH: MatchData = {
   secondInnings: {
     teamName: 'AUSTRALIA',
     teamShort: 'AUS',
-    runs: 78,
+    runs: 80,
     wickets: 1,
     overs: 12.0,
     scoreAt10: 66,
@@ -60,20 +60,20 @@ export const DEMO_SECOND_INNINGS_MATCH: MatchData = {
     runsLast5Overs: 34,
     isCompleted: false,
     batters: [
-      { name: 'M Marsh', runs: 41, balls: 34, fours: 5, sixes: 2, strikeRate: 120.6, isBatting: true, isOut: false },
+      { name: 'M Marsh', runs: 43, balls: 34, fours: 5, sixes: 2, strikeRate: 126.5, isBatting: true, isOut: false },
       { name: 'T Head', runs: 9, balls: 9, fours: 2, sixes: 0, strikeRate: 100.0, dismissal: 'b Bumrah', isOut: true },
       { name: 'S Smith', runs: 28, balls: 29, fours: 3, sixes: 0, strikeRate: 96.6, isBatting: true, isOut: false },
     ],
     bowlers: [
       { name: 'J Bumrah', overs: 4.0, runs: 18, wickets: 1, economy: 4.5, isCurrent: true },
-      { name: 'M Shami', overs: 4.0, runs: 29, wickets: 0, economy: 7.25 },
+      { name: 'M Shami', overs: 4.0, runs: 31, wickets: 0, economy: 7.75 },
       { name: 'H Pandya', overs: 2.0, runs: 14, wickets: 0, economy: 7.0 },
       { name: 'K Yadav', overs: 2.0, runs: 17, wickets: 0, economy: 8.5 },
     ],
     fallOfWickets: ['1-37'],
-    topScorer: 'M Marsh 41 (34)',
+    topScorer: 'M Marsh 43 (34)',
     lastOut: 'T Head 9 (9)',
-    partnership: '41 (33)',
+    partnership: '43 (33)',
   },
 };
 

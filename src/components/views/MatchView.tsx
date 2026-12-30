@@ -15,7 +15,8 @@ interface MatchViewProps {
 }
 
 export function MatchView({ match }: MatchViewProps) {
-  const isChase = match.phase === 'second_innings' && Boolean(match.secondInnings);
+  const isChase =
+    (match.phase === 'second_innings' || match.phase === 'completed') && Boolean(match.secondInnings);
   const firstDone = isFirstInningsFinished(match);
   const matchDone = isMatchFinished(match);
   const activeInnings = isChase && match.secondInnings ? match.secondInnings : match.firstInnings;
@@ -83,6 +84,14 @@ export function MatchView({ match }: MatchViewProps) {
 
   const rrrDisplay = modelB ? modelB.rrr.toFixed(2) : null;
 
+  const winnerDisplay =
+    match.finalWinner ??
+    (modelB
+      ? modelB.winnerText
+      : match.secondInnings
+        ? `${match.secondInnings.teamName} WON`
+        : `${match.firstInnings.teamName} WON`);
+
   return (
     <div className="w-full h-full flex items-stretch text-center overflow-hidden">
       {/* LEFT HALF — 960px — PREDICTION */}
@@ -120,7 +129,7 @@ export function MatchView({ match }: MatchViewProps) {
               ? `Final Score: ${match.firstInnings.runs}/${match.firstInnings.wickets} (${formatOversDisplay(match.firstInnings.overs)} ov)`
               : `Updated at over ${formatOversDisplay(match.firstInnings.overs)} · ${match.firstInnings.runs}/${match.firstInnings.wickets}`}
           </div>
-          {(isChase || firstDone) && lockedFirstMeta && (
+          {(isChase || firstDone) && lockedFirstMeta && lockedFirstMeta.over < 50 && (
             <div className="cyan-bright font-bold text-[22px] leading-tight mt-0.5 tabular-nums">
               Predicted on {formatOrdinal(lockedFirstMeta.over)} over ({lockedFirstMeta.score})
             </div>
@@ -148,33 +157,40 @@ export function MatchView({ match }: MatchViewProps) {
               </span>
             </div>
 
-            <div className="flex items-center justify-center gap-3.5 mt-0.5">
-              <span
-                className="w-5 h-5 rounded-full shrink-0"
-                style={{
-                  backgroundColor: modelB.zoneColor,
-                  boxShadow: `0 0 16px ${modelB.zoneColor}`,
-                }}
-                aria-hidden="true"
-              />
-              <span
-                className={`text-[32px] font-bold tracking-wider leading-none ${
-                  modelB.zone === 'DANGER ZONE' ? 'danger-bright' : 'safe-bright'
-                }`}
-              >
-                {modelB.zone}
-              </span>
-              {modelB.winningOver && (
-                <span className="cyan-bright text-[26px] font-bold tabular-nums leading-none ml-2">
-                  · Win ~{modelB.winningOver} ov
+            {matchDone ? (
+              <div className="flex items-center justify-center gap-3 mt-0.5">
+                <span className="safe-bright text-[30px] font-bold tracking-wider uppercase leading-none">
+                  MATCH FINISHED
                 </span>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-center gap-3.5 mt-0.5">
+                <span
+                  className="w-5 h-5 rounded-full shrink-0"
+                  style={{
+                    backgroundColor: modelB.zoneColor,
+                    boxShadow: `0 0 16px ${modelB.zoneColor}`,
+                  }}
+                  aria-hidden="true"
+                />
+                <span
+                  className={`text-[32px] font-bold tracking-wider leading-none ${
+                    modelB.zone === 'DANGER ZONE' ? 'danger-bright' : 'safe-bright'
+                  }`}
+                >
+                  {modelB.zone}
+                </span>
+              </div>
+            )}
 
-            <div className="gold-3d font-bold text-[28px] mt-1.5 leading-tight tabular-nums whitespace-nowrap">
-              {lockedWinnerMeta
-                ? `Predicted on ${formatOrdinal(lockedWinnerMeta.over)} over (${lockedWinnerMeta.score}) · Target ${target}`
-                : `Updated at over ${formatOversDisplay(match.secondInnings.overs)} · ${match.secondInnings.runs}/${match.secondInnings.wickets} · Target ${target}`}
+            <div className="gold-3d font-bold text-[26px] mt-1.5 leading-tight tabular-nums whitespace-nowrap">
+              {matchDone
+                ? lockedWinnerMeta && lockedWinnerMeta.over < 50
+                  ? `Last flip: ${formatOrdinal(lockedWinnerMeta.over)} over (${lockedWinnerMeta.score}) · Target ${target}`
+                  : `Match Finished · Target ${target}`
+                : lockedWinnerMeta && lockedWinnerMeta.over < 50
+                  ? `Predicted on ${formatOrdinal(lockedWinnerMeta.over)} over (${lockedWinnerMeta.score}) · Target ${target}`
+                  : `Updated at over ${formatOversDisplay(match.secondInnings.overs)} · ${match.secondInnings.runs}/${match.secondInnings.wickets} · Target ${target}`}
             </div>
           </div>
         )}
@@ -183,7 +199,7 @@ export function MatchView({ match }: MatchViewProps) {
       {/* RIGHT HALF — 960px — LIVE SCORE & MATCH DETAILS */}
       <div className="w-[960px] px-10 py-3 flex flex-col items-center justify-center overflow-hidden">
         <div className="gold-3d text-[56px] font-bold tracking-wider leading-tight">
-          LIVE SCORE
+          {matchDone ? 'FINAL SCORE' : 'LIVE SCORE'}
         </div>
 
         <div className="flex items-baseline justify-center gap-5 mt-1 leading-none">
@@ -233,12 +249,26 @@ export function MatchView({ match }: MatchViewProps) {
             <div className="truncate">Last 5 overs: {activeInnings.runsLast5Overs} runs</div>
           )}
 
-          {isChase && modelB && (
-            <div className="cyan-bright font-bold text-[34px] pt-1 leading-tight">
-              {modelB.runsNeeded > 0
-                ? `Need ${modelB.runsNeeded} runs from ${modelB.ballsRemaining} balls`
-                : `${match.secondInnings?.teamName} won`}
+          {matchDone ? (
+            <div className="neon-bright font-bold text-[38px] pt-2 leading-tight">
+              {winnerDisplay}
             </div>
+          ) : (
+            isChase &&
+            modelB && (
+              <>
+                <div className="cyan-bright font-bold text-[34px] pt-1 leading-tight">
+                  {modelB.runsNeeded > 0
+                    ? `Need ${modelB.runsNeeded} runs from ${modelB.ballsRemaining} balls`
+                    : `${match.secondInnings?.teamName} won`}
+                </div>
+                {modelB.winningOver && (
+                  <div className="neon-bright font-bold text-[34px] pt-0.5 leading-tight tabular-nums whitespace-nowrap">
+                    Game will over in {modelB.winningOver} overs
+                  </div>
+                )}
+              </>
+            )
           )}
         </div>
       </div>

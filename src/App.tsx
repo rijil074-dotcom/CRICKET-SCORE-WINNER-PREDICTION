@@ -424,7 +424,8 @@ export default function App() {
   }
 
   const activeInnings =
-    activeMatch.phase === 'second_innings' && activeMatch.secondInnings
+    (activeMatch.phase === 'second_innings' || activeMatch.phase === 'completed') &&
+    activeMatch.secondInnings
       ? activeMatch.secondInnings
       : activeMatch.firstInnings;
 
@@ -636,8 +637,11 @@ export default function App() {
 
         {/* BOTTOM SECTION — WHATSAPP + FOW + TICKER + DISCLAIMER + FOOTER */}
         <footer className="w-full border-t-[2px] border-[#FFD700]/75 pt-1 pb-1 px-8 flex flex-col items-center justify-end shrink-0 relative bg-black">
-          {/* Eye-catching WhatsApp Banner (matched to AUSTRALIA WINS prominence) */}
-          <WhatsAppBanner phone="+91 9946263676" />
+          {/* Eye-catching WhatsApp Banner (prompts shown only on prediction match page) */}
+          <WhatsAppBanner
+            phone="+91 9946263676"
+            showPredictionPrompts={activeMode === 'match'}
+          />
 
           {/* Fall of Wickets */}
           <div className="gold-3d font-bold text-[34px] leading-tight tracking-wide truncate max-w-full">

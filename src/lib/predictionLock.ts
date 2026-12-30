@@ -136,6 +136,7 @@ export function recordMatchPredictions(match: MatchData): MatchProjectionLock {
         const isCompletedOver = ballsPart === 0;
         if (
           isCompletedOver &&
+          currentOverWhole < 50 &&
           (existing.lastCompletedOver === undefined || currentOverWhole > existing.lastCompletedOver)
         ) {
           existing.lastCompletedOverScore = modelA.projectedScore;
@@ -195,7 +196,7 @@ export function recordMatchPredictions(match: MatchData): MatchProjectionLock {
         existing.winnerStreakOver === undefined
       ) {
         existing.lastWinnerText = modelB.winnerText;
-        existing.winnerStreakOver = Math.max(5, ordinalOver);
+        existing.winnerStreakOver = Math.min(49, Math.max(5, ordinalOver));
         existing.winnerStreakRuns = match.secondInnings.runs;
         existing.winnerStreakWickets = match.secondInnings.wickets;
       }
@@ -259,7 +260,7 @@ export function getLockedFirstInningsMeta(match: MatchData): LockedMeta | null {
   const runs = lock?.frozenAtRuns ?? lock?.lastCompletedOverRuns ?? lock?.lastLiveRuns;
   const wickets =
     lock?.frozenAtWickets ?? lock?.lastCompletedOverWickets ?? lock?.lastLiveWickets;
-  if (over !== undefined && runs !== undefined && wickets !== undefined) {
+  if (over !== undefined && over < 50 && runs !== undefined && wickets !== undefined) {
     return { over, score: `${runs}/${wickets}` };
   }
   return null;
@@ -270,6 +271,7 @@ export function getLockedWinnerMeta(match: MatchData): LockedMeta | null {
   const lock = loadStore()[match.id];
   if (
     lock?.winnerStreakOver !== undefined &&
+    lock.winnerStreakOver < 50 &&
     lock.winnerStreakRuns !== undefined &&
     lock.winnerStreakWickets !== undefined
   ) {
@@ -281,6 +283,7 @@ export function getLockedWinnerMeta(match: MatchData): LockedMeta | null {
   if (
     lock?.isMatchLocked &&
     lock.frozenWinnerAtOver !== undefined &&
+    Math.floor(lock.frozenWinnerAtOver) < 50 &&
     lock.frozenWinnerRuns !== undefined &&
     lock.frozenWinnerWickets !== undefined
   ) {

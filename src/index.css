@@ -98,9 +98,28 @@
   will-change: transform;
 }
 
+@keyframes qBlink {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  50% {
+    opacity: 0.15;
+    transform: scale(0.92);
+  }
+}
+
+.animate-blink-q {
+  display: inline-block;
+  transform-origin: center center;
+  animation: qBlink 0.9s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-predict-zoom,
-  .animate-ticker {
+  .animate-ticker,
+  .animate-blink-q {
     animation: none;
   }
 }
