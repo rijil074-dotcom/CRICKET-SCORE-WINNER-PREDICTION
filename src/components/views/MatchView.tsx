@@ -174,7 +174,7 @@ export function MatchView({ match }: MatchViewProps) {
                   aria-hidden="true"
                 />
                 <span
-                  className={`text-[32px] font-bold tracking-wider leading-none ${
+                  className={`text-[32px] font-bold tracking-wider leading-none animate-predict-zoom ${
                     modelB.zone === 'DANGER ZONE' ? 'danger-bright' : 'safe-bright'
                   }`}
                 >
@@ -263,8 +263,10 @@ export function MatchView({ match }: MatchViewProps) {
                     : `${match.secondInnings?.teamName} won`}
                 </div>
                 {modelB.winningOver && (
-                  <div className="neon-bright font-bold text-[34px] pt-0.5 leading-tight tabular-nums whitespace-nowrap">
-                    Game will over in {modelB.winningOver} overs
+                  <div className="pt-0.5 leading-tight">
+                    <span className="neon-bright animate-predict-zoom font-bold text-[34px] leading-tight tabular-nums whitespace-nowrap">
+                      Game will over in {modelB.winningOver} overs
+                    </span>
                   </div>
                 )}
               </>
