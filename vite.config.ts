@@ -6,7 +6,7 @@ import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
   return {
-    base: '/CRICKET-SCORE-WINNER-PREDICTION/',
+    base: './',
 
     plugins: [
       react(),

@@ -118,10 +118,10 @@ export default function App() {
   useEffect(() => {
     let active = true;
     const candidates: Array<{ type: 'video' | 'image'; src: string; mime: string }> = [
-      { type: 'video', src: '/ads/sponsor.mp4', mime: 'video' },
-      { type: 'image', src: '/ads/sponsor.png', mime: 'image' },
-      { type: 'image', src: '/ads/sponsor.jpg', mime: 'image' },
-      { type: 'image', src: '/ads/sponsor.webp', mime: 'image' },
+      { type: 'video', src: './ads/sponsor.mp4', mime: 'video' },
+      { type: 'image', src: './ads/sponsor.png', mime: 'image' },
+      { type: 'image', src: './ads/sponsor.jpg', mime: 'image' },
+      { type: 'image', src: './ads/sponsor.webp', mime: 'image' },
     ];
     const probe = async () => {
       for (const item of candidates) {
@@ -487,7 +487,7 @@ export default function App() {
       {/* Continuous looping CC0 bamboo flute background music */}
       <audio
         ref={audioRef}
-        src="/assets/aistudio/music_flute_cc0_a0d3d14a.mp3"
+        src="./assets/aistudio/music_flute_cc0_a0d3d14a.mp3"
         loop
         autoPlay
         preload="auto"
@@ -616,7 +616,7 @@ export default function App() {
           <div className="w-[330px] flex flex-col items-center justify-center shrink-0">
             <div className="w-[162px] h-[162px] rounded-full border-[4px] border-[#FFD700] overflow-hidden shadow-[0_0_24px_rgba(255,215,0,0.45)] bg-black shrink-0">
               <img
-                src="/assets/aistudio/photo_2fa41c2a.jpg"
+                src="./assets/aistudio/photo_2fa41c2a.jpg"
                 alt="Rijil Madhavan"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover object-top"
@@ -704,7 +704,7 @@ export default function App() {
             <div className="w-[260px] flex items-center justify-start h-[28px]">
               {showLogo && (
                 <img
-                  src="/ads/logo.png"
+                  src="./ads/logo.png"
                   alt="Sponsor logo"
                   referrerPolicy="no-referrer"
                   className="max-h-[28px] object-contain"
