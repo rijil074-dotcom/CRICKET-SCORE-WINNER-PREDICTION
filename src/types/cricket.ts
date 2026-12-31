@@ -48,6 +48,13 @@ export interface InningsData {
   isCompleted?: boolean;
 }
 
+export interface ProjectedScoreCheckpoint {
+  over: number; // 5, 10, 15, 20, 25, 30, 35, 40, 41..49
+  runs: number;
+  wickets: number;
+  projected: number;
+}
+
 export interface MatchData {
   id: string;
   teamA: string; // batting first
@@ -63,6 +70,9 @@ export interface MatchData {
   isDemo?: boolean;
   updatedAt?: string;
   finalWinner?: string;
+  firstInningsHistory?: ProjectedScoreCheckpoint[];
+  winnerStreakOver?: number;
+  winnerStreakScore?: string;
 }
 
 export interface PastPrediction {

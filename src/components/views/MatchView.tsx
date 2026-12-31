@@ -164,22 +164,24 @@ export function MatchView({ match }: MatchViewProps) {
                 </span>
               </div>
             ) : (
-              <div className="flex items-center justify-center gap-3.5 mt-0.5">
-                <span
-                  className="w-5 h-5 rounded-full shrink-0"
-                  style={{
-                    backgroundColor: modelB.zoneColor,
-                    boxShadow: `0 0 16px ${modelB.zoneColor}`,
-                  }}
-                  aria-hidden="true"
-                />
-                <span
-                  className={`text-[32px] font-bold tracking-wider leading-none animate-predict-zoom ${
-                    modelB.zone === 'DANGER ZONE' ? 'danger-bright' : 'safe-bright'
-                  }`}
-                >
-                  {modelB.zone}
-                </span>
+              <div className="animate-predict-zoom mt-0.5">
+                <div className="flex items-center justify-center gap-3.5">
+                  <span
+                    className="w-5 h-5 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: modelB.zoneColor,
+                      boxShadow: `0 0 16px ${modelB.zoneColor}`,
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span
+                    className={`text-[32px] font-bold tracking-wider leading-none ${
+                      modelB.zone === 'DANGER ZONE' ? 'danger-bright' : 'safe-bright'
+                    }`}
+                  >
+                    {modelB.zone}
+                  </span>
+                </div>
               </div>
             )}
 
@@ -189,8 +191,8 @@ export function MatchView({ match }: MatchViewProps) {
                   ? `Last flip: ${formatOrdinal(lockedWinnerMeta.over)} over (${lockedWinnerMeta.score}) · Target ${target}`
                   : `Match Finished · Target ${target}`
                 : lockedWinnerMeta && lockedWinnerMeta.over < 50
-                  ? `Predicted on ${formatOrdinal(lockedWinnerMeta.over)} over (${lockedWinnerMeta.score}) · Target ${target}`
-                  : `Updated at over ${formatOversDisplay(match.secondInnings.overs)} · ${match.secondInnings.runs}/${match.secondInnings.wickets} · Target ${target}`}
+                  ? `Updated on ${formatOrdinal(lockedWinnerMeta.over)} over (${lockedWinnerMeta.score}) · Target ${target}`
+                  : `Updated on ${formatOrdinal(Math.min(49, Math.max(5, Math.floor(match.secondInnings.overs))))} over · Target ${target}`}
             </div>
           </div>
         )}

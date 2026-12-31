@@ -70,15 +70,15 @@
     opacity: 1;
   }
   50% {
-    transform: scale(1.13);
-    opacity: 0.78;
+    transform: scale(1.1);
+    opacity: 0.22;
   }
 }
 
 .animate-predict-zoom {
   display: inline-block;
   transform-origin: center center;
-  animation: predictBlinkZoom 1.15s ease-in-out infinite;
+  animation: predictBlinkZoom 1s ease-in-out infinite;
   will-change: transform, opacity;
 }
 

@@ -1,7 +1,13 @@
-import { MatchData } from '../types/cricket';
+import { MatchData, ProjectedScoreCheckpoint } from '../types/cricket';
 import { calculateModelA, calculateModelB, ModelBResult } from './models';
 
 const LOCK_STORAGE_KEY = 'rmps_locked_predictions_v1';
+
+export const PROJECTION_CHECKPOINT_OVERS = [
+  5, 10, 15, 20, 25, 30, 35, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,
+] as const;
+
+const CHECKPOINT_SET = new Set<number>(PROJECTION_CHECKPOINT_OVERS);
 
 interface MatchProjectionLock {
   // Latest projection captured at the end of a completed over (< 50 overs, < 10 wickets)
@@ -20,6 +26,8 @@ interface MatchProjectionLock {
   frozenAtRuns?: number;
   frozenAtWickets?: number;
   isFirstInningsLocked: boolean;
+  // Checkpoint history recorded live at 5,10,15,20,25,30,35,40 and 41..49
+  firstInningsCheckpoints?: Record<number, ProjectedScoreCheckpoint>;
 
   // Second innings winner prediction frozen once match finishes
   frozenWinnerCall?: ModelBResult;
@@ -30,6 +38,7 @@ interface MatchProjectionLock {
   winnerStreakOver?: number;
   winnerStreakRuns?: number;
   winnerStreakWickets?: number;
+  winnerStreakInitializedFromWorm?: boolean;
   isMatchLocked: boolean;
 }
 
@@ -64,6 +73,16 @@ function saveStore(store: LockStore): void {
   }
 }
 
+function parseScoreString(score?: string): { runs: number; wickets: number } | null {
+  if (!score) return null;
+  const parts = score.split('/');
+  if (parts.length !== 2) return null;
+  const runs = parseInt(parts[0], 10);
+  const wickets = parseInt(parts[1], 10);
+  if (!Number.isFinite(runs) || !Number.isFinite(wickets)) return null;
+  return { runs, wickets };
+}
+
 export function isFirstInningsFinished(match: MatchData): boolean {
   return (
     match.phase === 'innings_break' ||
@@ -88,12 +107,11 @@ export function isMatchFinished(match: MatchData): boolean {
 }
 
 /**
- * Records live Model A projected score at the end of every completed over and permanently
- * freezes it once the first innings ends (never overwriting afterward).
- * Also freezes Model B winner call once the match ends.
+ * Records live Model A projected score at the end of every completed over and checkpoint over
+ * (5,10,15,20,25,30,35,40,41..49), permanently freezing the final pre-end call once the innings ends.
+ * Tracks Model B winner call unbroken streak over so "Updated on Xth over" only changes on a real flip.
  */
 export function recordMatchPredictions(match: MatchData): MatchProjectionLock {
-  // Never persist demo matches over real locked history unnecessarily, but still compute safely
   const store = loadStore();
   const existing: MatchProjectionLock = store[match.id] ?? {
     isFirstInningsLocked: false,
@@ -102,6 +120,20 @@ export function recordMatchPredictions(match: MatchData): MatchProjectionLock {
 
   let changed = false;
   const firstDone = isFirstInningsFinished(match);
+
+  // Merge any worm-derived first-innings checkpoints for overs not already recorded live
+  if (match.firstInningsHistory && match.firstInningsHistory.length > 0) {
+    const map: Record<number, ProjectedScoreCheckpoint> = {
+      ...(existing.firstInningsCheckpoints ?? {}),
+    };
+    for (const cp of match.firstInningsHistory) {
+      if (CHECKPOINT_SET.has(cp.over) && !map[cp.over]) {
+        map[cp.over] = cp;
+        changed = true;
+      }
+    }
+    existing.firstInningsCheckpoints = map;
+  }
 
   // 1. Track First Innings Projected Score BEFORE the innings ends
   if (!existing.isFirstInningsLocked) {
@@ -132,7 +164,6 @@ export function recordMatchPredictions(match: MatchData): MatchProjectionLock {
           changed = true;
         }
 
-        // Snapshot permanently when a full over finishes (e.g. 48.0, 49.0) or over advances
         const isCompletedOver = ballsPart === 0;
         if (
           isCompletedOver &&
@@ -144,17 +175,40 @@ export function recordMatchPredictions(match: MatchData): MatchProjectionLock {
           existing.lastCompletedOverRuns = match.firstInnings.runs;
           existing.lastCompletedOverWickets = match.firstInnings.wickets;
           changed = true;
-        } else if (existing.lastCompletedOver === undefined) {
-          // First observation mid-over: save baseline so we always have a pre-end value
+        } else if (existing.lastCompletedOver === undefined && currentOverWhole < 50) {
           existing.lastCompletedOverScore = modelA.projectedScore;
           existing.lastCompletedOver = currentOverWhole;
           existing.lastCompletedOverRuns = match.firstInnings.runs;
           existing.lastCompletedOverWickets = match.firstInnings.wickets;
           changed = true;
         }
+
+        // Snapshot exact checkpoint overs (5,10,15..40,41..49)
+        if (CHECKPOINT_SET.has(currentOverWhole)) {
+          const map: Record<number, ProjectedScoreCheckpoint> = {
+            ...(existing.firstInningsCheckpoints ?? {}),
+          };
+          if (!map[currentOverWhole] || isCompletedOver) {
+            const prev = map[currentOverWhole];
+            if (
+              !prev ||
+              prev.runs !== match.firstInnings.runs ||
+              prev.wickets !== match.firstInnings.wickets ||
+              prev.projected !== modelA.projectedScore
+            ) {
+              map[currentOverWhole] = {
+                over: currentOverWhole,
+                runs: match.firstInnings.runs,
+                wickets: match.firstInnings.wickets,
+                projected: modelA.projectedScore,
+              };
+              existing.firstInningsCheckpoints = map;
+              changed = true;
+            }
+          }
+        }
       }
     } else if (firstDone) {
-      // First innings just ended — lock permanently at the previous completed over's projected score!
       const lockValue =
         existing.lastCompletedOverScore ??
         existing.lastLiveScore ??
@@ -186,11 +240,26 @@ export function recordMatchPredictions(match: MatchData): MatchProjectionLock {
         chasingTeam: match.secondInnings.teamName,
       });
 
+      // Seed unbroken streak start over from SportScore cricket_worm once (crucial if opened mid-chase!)
+      if (
+        match.winnerStreakOver !== undefined &&
+        match.winnerStreakOver < 50 &&
+        !existing.winnerStreakInitializedFromWorm
+      ) {
+        const parsedScore = parseScoreString(match.winnerStreakScore);
+        existing.winnerStreakOver = Math.min(49, Math.max(5, match.winnerStreakOver));
+        existing.winnerStreakRuns = parsedScore?.runs ?? match.secondInnings.runs;
+        existing.winnerStreakWickets = parsedScore?.wickets ?? match.secondInnings.wickets;
+        existing.lastWinnerText = modelB.winnerText;
+        existing.winnerStreakInitializedFromWorm = true;
+        changed = true;
+      }
+
       const wholeOv = Math.floor(match.secondInnings.overs);
       const ballsPart = Math.round((match.secondInnings.overs - wholeOv) * 10);
       const ordinalOver = ballsPart === 0 ? wholeOv : wholeOv + 1;
 
-      // Only reset the "Predicted on Xth over" stamp when the call actually flips!
+      // ONLY reset "Updated on Xth over" when the predicted winner ACTUALLY FLIPS!
       if (
         existing.lastWinnerText !== modelB.winnerText ||
         existing.winnerStreakOver === undefined
@@ -207,6 +276,18 @@ export function recordMatchPredictions(match: MatchData): MatchProjectionLock {
       existing.frozenWinnerWickets = match.secondInnings.wickets;
       changed = true;
     } else if (matchDone) {
+      // Seed final streak from worm if we only saw the match after finishing
+      if (
+        match.winnerStreakOver !== undefined &&
+        match.winnerStreakOver < 50 &&
+        existing.winnerStreakOver === undefined
+      ) {
+        const parsedScore = parseScoreString(match.winnerStreakScore);
+        existing.winnerStreakOver = Math.min(49, Math.max(5, match.winnerStreakOver));
+        existing.winnerStreakRuns = parsedScore?.runs ?? match.secondInnings.runs;
+        existing.winnerStreakWickets = parsedScore?.wickets ?? match.secondInnings.wickets;
+        existing.winnerStreakInitializedFromWorm = true;
+      }
       existing.isMatchLocked = true;
       changed = true;
     }
@@ -267,7 +348,9 @@ export function getLockedFirstInningsMeta(match: MatchData): LockedMeta | null {
 }
 
 export function getLockedWinnerMeta(match: MatchData): LockedMeta | null {
-  if (match.isDemo) return null;
+  if (match.isDemo) {
+    return getDemoWinnerStreakMeta(match);
+  }
   const lock = loadStore()[match.id];
   if (
     lock?.winnerStreakOver !== undefined &&
@@ -278,6 +361,12 @@ export function getLockedWinnerMeta(match: MatchData): LockedMeta | null {
     return {
       over: lock.winnerStreakOver,
       score: `${lock.winnerStreakRuns}/${lock.winnerStreakWickets}`,
+    };
+  }
+  if (match.winnerStreakOver !== undefined && match.winnerStreakOver < 50 && match.winnerStreakScore) {
+    return {
+      over: match.winnerStreakOver,
+      score: match.winnerStreakScore,
     };
   }
   if (
@@ -293,4 +382,140 @@ export function getLockedWinnerMeta(match: MatchData): LockedMeta | null {
     };
   }
   return null;
+}
+
+/**
+ * Computes deterministic Model B unbroken streak start over for demo chase matches
+ * so the preview accurately demonstrates "Updated on 5th over" (not changing every over).
+ */
+export function getDemoWinnerStreakMeta(match: MatchData): LockedMeta | null {
+  if (!match.isDemo || !match.secondInnings) return null;
+  const s = match.secondInnings;
+  const wholeOv = Math.floor(s.overs);
+  if (wholeOv < 5) return null;
+
+  const target = match.target ?? match.firstInnings.runs + 1;
+  const runsPerOv = s.runs / Math.max(1, s.overs);
+  const wktsPerOv = s.wickets / Math.max(1, s.overs);
+
+  let prevCall: string | null = null;
+  let streakOver = 5;
+  let streakScore = `${Math.round(runsPerOv * 5)}/${Math.round(wktsPerOv * 5)}`;
+
+  for (let ov = 5; ov <= Math.min(49, wholeOv); ov++) {
+    const r = Math.round(runsPerOv * ov);
+    const w = Math.min(9, Math.round(wktsPerOv * ov));
+    const mb = calculateModelB({
+      overs: ov,
+      runs: r,
+      wickets: w,
+      target,
+      battingFirstTeam: match.firstInnings.teamName,
+      chasingTeam: s.teamName,
+    });
+    if (mb.winnerText !== prevCall) {
+      prevCall = mb.winnerText;
+      streakOver = ov;
+      streakScore = `${r}/${w}`;
+    }
+  }
+
+  return { over: streakOver, score: streakScore };
+}
+
+/**
+ * Returns the ordered 17 checkpoint rows (5,10,15,20,25,30,35,40,41..49) for Projected Score History.
+ * Uses live recorded checkpoints + cricket_worm history for real matches; computes deterministic
+ * Model A checkpoints for the demo innings break preview.
+ */
+export function getFirstInningsProjectionHistory(match: MatchData): ProjectedScoreCheckpoint[] {
+  const fi = match.firstInnings;
+
+  if (match.isDemo) {
+    // Deterministic realistic scoring progression anchored to the demo match's known scoreAt10,
+    // final runs/wickets, and last 3/5 overs, evaluated with exact calculateModelA.
+    const runsAtOver: Record<number, number> = {
+      5: 32,
+      10: fi.scoreAt10 ?? 64,
+      15: 92,
+      20: 121,
+      25: 152,
+      30: 184,
+      35: 214,
+      40: 238,
+      41: 245,
+      42: 252,
+      43: 258,
+      44: 263,
+      45: 269,
+      46: 274,
+      47: 280,
+      48: 289,
+      49: 301,
+    };
+    const wktsAtOver: Record<number, number> = {
+      5: 0,
+      10: 0,
+      15: 1,
+      20: 2,
+      25: 2,
+      30: 3,
+      35: 4,
+      40: 4,
+      41: 4,
+      42: 4,
+      43: 5,
+      44: 5,
+      45: 5,
+      46: 6,
+      47: 7,
+      48: 7,
+      49: 8,
+    };
+    const scale = fi.runs / 312;
+    const rows: ProjectedScoreCheckpoint[] = [];
+    for (const ov of PROJECTION_CHECKPOINT_OVERS) {
+      if (ov > Math.floor(fi.overs)) continue;
+      const runs = Math.round((runsAtOver[ov] ?? fi.runs) * scale);
+      const wickets = Math.min(fi.wickets, wktsAtOver[ov] ?? 0);
+      const prev3Runs =
+        ov >= 43
+          ? Math.round((runsAtOver[ov - 3] ?? runs) * scale)
+          : Math.round(runs * ((ov - 3) / Math.max(1, ov)));
+      const modelA = calculateModelA({
+        overs: ov,
+        runs,
+        wickets,
+        scoreAt10: ov >= 10 ? fi.scoreAt10 ?? Math.round(64 * scale) : undefined,
+        runsLast3Overs: Math.max(0, runs - prev3Runs),
+        venue: match.venue,
+        battingIndex: fi.battingIndex,
+        bowlingIndex: fi.bowlingIndex,
+      });
+      if (modelA) {
+        rows.push({ over: ov, runs, wickets, projected: modelA.projectedScore });
+      }
+    }
+    return rows;
+  }
+
+  const lock = loadStore()[match.id];
+  const merged: Record<number, ProjectedScoreCheckpoint> = {};
+  if (match.firstInningsHistory) {
+    for (const cp of match.firstInningsHistory) {
+      merged[cp.over] = cp;
+    }
+  }
+  if (lock?.firstInningsCheckpoints) {
+    for (const [k, v] of Object.entries(lock.firstInningsCheckpoints)) {
+      const ov = Number(k);
+      if (CHECKPOINT_SET.has(ov) && v) {
+        merged[ov] = v;
+      }
+    }
+  }
+
+  return PROJECTION_CHECKPOINT_OVERS.map((ov) => merged[ov]).filter(
+    (cp): cp is ProjectedScoreCheckpoint => Boolean(cp),
+  );
 }

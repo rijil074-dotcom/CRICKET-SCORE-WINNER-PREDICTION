@@ -1,6 +1,16 @@
 import { getUpcomingLabelPrefix } from '../data/demoData';
-import { BatterRow, BowlerRow, InningsData, MatchData, MatchPhase, PastPrediction, UpcomingMatch } from '../types/cricket';
+import {
+  BatterRow,
+  BowlerRow,
+  InningsData,
+  MatchData,
+  MatchPhase,
+  PastPrediction,
+  ProjectedScoreCheckpoint,
+  UpcomingMatch,
+} from '../types/cricket';
 import { calculateModelA, calculateModelB } from './models';
+import { PROJECTION_CHECKPOINT_OVERS } from './predictionLock';
 
 const LIST_URL = 'https://sportscore.com/api/widget/matches/?sport=cricket&limit=30';
 const DETAIL_BY_SLUG_URL = (slug: string) =>
@@ -427,6 +437,8 @@ export function normalizeSportScoreMatch(item: RawObject): MatchData | null {
       timeZone: 'Asia/Kolkata',
     });
 
+  const wormExtras = extractWormHistoryAndStreak(item, firstTeam, secondTeam, firstScore, secondScore, isAwayFirst);
+
   return {
     id,
     teamA: firstTeam,
@@ -442,7 +454,102 @@ export function normalizeSportScoreMatch(item: RawObject): MatchData | null {
     isDemo: false,
     updatedAt: now.toISOString(),
     finalWinner: asStr(item.result_text) || undefined,
+    firstInningsHistory: wormExtras.firstInningsHistory,
+    winnerStreakOver: wormExtras.winnerStreakOver,
+    winnerStreakScore: wormExtras.winnerStreakScore,
   };
+}
+
+function extractWormHistoryAndStreak(
+  item: RawObject,
+  firstTeam: string,
+  chaseTeam: string,
+  firstScore: { runs: number; wickets: number; overs: number },
+  chaseScore: { runs: number; wickets: number; overs: number },
+  isAwayFirst: boolean,
+): {
+  firstInningsHistory?: ProjectedScoreCheckpoint[];
+  winnerStreakOver?: number;
+  winnerStreakScore?: string;
+} {
+  const wormInnings = asArr(asObj(item.cricket_worm)?.innings)
+    .map(asObj)
+    .filter(Boolean) as RawObject[];
+  if (wormInnings.length === 0) return {};
+
+  const firstWorm =
+    wormInnings.find((w) => asNum(w.inning) === 1) ??
+    wormInnings.find((w) => asStr(w.team).toLowerCase() === (isAwayFirst ? 'away' : 'home'));
+  const secondWorm =
+    wormInnings.find((w) => asNum(w.inning) === 2) ??
+    wormInnings.find((w) => asStr(w.team).toLowerCase() === (isAwayFirst ? 'home' : 'away'));
+
+  let firstInningsHistory: ProjectedScoreCheckpoint[] | undefined;
+  const firstRunsArr = asArr(firstWorm?.runs).map((n) => asNum(n, 0));
+  if (firstRunsArr.length >= 10 && firstScore.overs >= 5) {
+    const scoreAt10 = sampleRunsAtOver(firstRunsArr, 10, firstScore.overs);
+    const maxWhole = Math.min(49, Math.floor(firstScore.overs));
+    const venue = asStr(item.country || item.competition);
+    const rows: ProjectedScoreCheckpoint[] = [];
+
+    for (const ov of PROJECTION_CHECKPOINT_OVERS) {
+      if (ov > maxWhole) continue;
+      const runs = sampleRunsAtOver(firstRunsArr, ov, firstScore.overs);
+      const prev3 = sampleRunsAtOver(firstRunsArr, Math.max(0, ov - 3), firstScore.overs);
+      const wickets = Math.min(
+        9,
+        Math.round(firstScore.wickets * (ov / Math.max(1, firstScore.overs))),
+      );
+      const modelA = calculateModelA({
+        overs: ov,
+        runs,
+        wickets,
+        scoreAt10: ov >= 10 ? scoreAt10 : undefined,
+        runsLast3Overs: Math.max(0, runs - prev3),
+        venue,
+      });
+      if (modelA) {
+        rows.push({ over: ov, runs, wickets, projected: modelA.projectedScore });
+      }
+    }
+    if (rows.length > 0) firstInningsHistory = rows;
+  }
+
+  let winnerStreakOver: number | undefined;
+  let winnerStreakScore: string | undefined;
+  const chaseRunsArr = asArr(secondWorm?.runs).map((n) => asNum(n, 0));
+  if (chaseRunsArr.length >= 10 && chaseScore.overs >= 5 && firstScore.runs > 0) {
+    const lastOv = Math.min(49, Math.floor(chaseScore.overs));
+    const target = firstScore.runs + 1;
+    let prevCall: string | null = null;
+    let curOver = 5;
+    let curScore = '';
+
+    for (let ov = 5; ov <= lastOv; ov++) {
+      const rAtOv = sampleRunsAtOver(chaseRunsArr, ov, chaseScore.overs);
+      const wAtOv = Math.min(
+        9,
+        Math.round(chaseScore.wickets * (ov / Math.max(1, chaseScore.overs))),
+      );
+      const mb = calculateModelB({
+        overs: ov,
+        runs: rAtOv,
+        wickets: wAtOv,
+        target,
+        battingFirstTeam: firstTeam,
+        chasingTeam: chaseTeam,
+      });
+      if (mb.winnerText !== prevCall) {
+        prevCall = mb.winnerText;
+        curOver = ov;
+        curScore = `${rAtOv}/${wAtOv}`;
+      }
+    }
+    winnerStreakOver = curOver;
+    winnerStreakScore = curScore;
+  }
+
+  return { firstInningsHistory, winnerStreakOver, winnerStreakScore };
 }
 
 function sampleRunsAtOver(runsArr: number[], targetOver: number, totalOvers: number): number {

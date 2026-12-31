@@ -5,7 +5,7 @@ interface WhatsAppBannerProps {
 
 export function WhatsAppBanner({
   phone = '+91 9946263676',
-  showPredictionPrompts = false,
+  showPredictionPrompts = true,
 }: WhatsAppBannerProps) {
   return (
     <div

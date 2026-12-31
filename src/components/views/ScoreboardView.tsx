@@ -5,6 +5,8 @@ interface ScoreboardViewProps {
   match: MatchData;
   teamIndex: 0 | 1; // 0 = first innings, 1 = second innings
   isInningsBreak?: boolean;
+  onShowProjectedHistory?: () => void;
+  isStreamMode?: boolean;
 }
 
 function InningsTable({ innings }: { innings: InningsData }) {
@@ -96,14 +98,20 @@ function InningsTable({ innings }: { innings: InningsData }) {
   );
 }
 
-export function ScoreboardView({ match, teamIndex, isInningsBreak = false }: ScoreboardViewProps) {
+export function ScoreboardView({
+  match,
+  teamIndex,
+  isInningsBreak = false,
+  onShowProjectedHistory,
+  isStreamMode = false,
+}: ScoreboardViewProps) {
   const showSecond = !isInningsBreak && teamIndex === 1 && Boolean(match.secondInnings);
   const innings = showSecond && match.secondInnings ? match.secondInnings : match.firstInnings;
   const target = match.target ?? match.firstInnings.runs + 1;
 
   return (
     <div className="w-full h-full flex flex-col items-center justify-center font-sans">
-      <div className="flex items-center justify-center gap-10 mb-1">
+      <div className="w-full max-w-[1840px] px-12 flex items-center justify-center gap-10 mb-1 relative">
         <span className="text-[#FFD700] text-[34px] tracking-[0.2em] font-bold uppercase">
           {isInningsBreak ? 'INNINGS BREAK' : 'FULL SCORECARD'}
         </span>
@@ -111,6 +119,20 @@ export function ScoreboardView({ match, teamIndex, isInningsBreak = false }: Sco
           <span className="text-[#39FF14] text-[38px] font-bold tabular-nums">
             TARGET {target}
           </span>
+        )}
+        {isInningsBreak && !isStreamMode && onShowProjectedHistory && (
+          <div className="absolute right-12 flex items-center gap-2 font-georgia">
+            <div className="px-4 py-1.5 bg-[#FFD700] text-black text-[18px] font-bold uppercase tracking-wide whitespace-nowrap">
+              Scoreboard
+            </div>
+            <button
+              type="button"
+              onClick={onShowProjectedHistory}
+              className="px-4 py-1.5 border border-[#FFD700]/70 text-[#FFD700] hover:bg-[#FFD700]/20 text-[18px] font-bold uppercase tracking-wide cursor-pointer whitespace-nowrap"
+            >
+              Projected History
+            </button>
+          </div>
         )}
       </div>
       <div className="flex-1 w-full min-h-0">

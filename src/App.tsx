@@ -8,6 +8,7 @@ import { BroadcastStage } from './components/BroadcastStage';
 import { WhatsAppBanner } from './components/WhatsAppBanner';
 import { MatchView } from './components/views/MatchView';
 import { PastPredictionsView, PastSubPage } from './components/views/PastPredictionsView';
+import { ProjectedScoreHistoryView } from './components/views/ProjectedScoreHistoryView';
 import { ScoreboardView } from './components/views/ScoreboardView';
 import {
   DEMO_FIRST_INNINGS_MATCH,
@@ -33,6 +34,7 @@ type ManualOverride =
   | 'second_innings'
   | 'first_innings'
   | 'innings_break'
+  | 'projected_history'
   | 'scoreboard_0'
   | 'scoreboard_1'
   | 'past_predictions';
@@ -41,6 +43,7 @@ const ROTATION_INTERVAL_MS = 60_000; // 1 minute per match page
 const API_POLL_INTERVAL_MS = 15_000; // 15 seconds live score + list polling
 const SCOREBOARD_EVERY_MS = 5 * 60_000; // every 5 minutes
 const SCOREBOARD_DURATION_MS = 60_000; // 60s total (30s per team)
+const BREAK_SUBPAGE_MS = 30_000; // rotate Innings Break Scoreboard <-> Projected Score History every 30s
 const PAST_ROTATE_MS = 30_000; // 30s per past prediction spotlight
 const PAST_SUBPAGE_MS = 20_000; // rotate Local Score -> Local Winner -> Intl Score -> Intl Winner every 20s
 const AD_EVERY_ROTATIONS = 2; // trigger VPS sponsor ad every 2 live match page turns
@@ -78,6 +81,7 @@ export default function App() {
   const [scoreboardTeamIndex, setScoreboardTeamIndex] = useState<0 | 1>(0);
   const [pastSpotlight, setPastSpotlight] = useState<number>(0);
   const [pastSubPage, setPastSubPage] = useState<PastSubPage>('local_score');
+  const [breakSubPage, setBreakSubPage] = useState<'scoreboard' | 'projected_history'>('scoreboard');
   const [pastPredictions, setPastPredictions] = useState<PastPrediction[]>(() => loadPastPredictions());
   const [intlHistory, setIntlHistory] = useState<PastPrediction[]>(() => loadIntlHistory());
   const [manualOverride, setManualOverride] = useState<ManualOverride>(null);
@@ -301,7 +305,15 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Keyboard shortcuts for quick previewing (1-5, 0 = auto)
+  // Rotate Innings Break pages: Scoreboard <-> Projected Score History every 30s
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setBreakSubPage((prev) => (prev === 'scoreboard' ? 'projected_history' : 'scoreboard'));
+    }, BREAK_SUBPAGE_MS);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Keyboard shortcuts for quick previewing (1-7, 0 = auto)
   useEffect(() => {
     if (isStreamMode) return;
     const onKey = (e: KeyboardEvent) => {
@@ -311,6 +323,7 @@ export default function App() {
       else if (e.key === '4') setManualOverride('scoreboard_0');
       else if (e.key === '5') setManualOverride('scoreboard_1');
       else if (e.key === '6') setManualOverride('past_predictions');
+      else if (e.key === '7') setManualOverride('projected_history');
       else if (e.key === '0') setManualOverride(null);
     };
     window.addEventListener('keydown', onKey);
@@ -390,7 +403,7 @@ export default function App() {
   const autoMatch = displayMatches[safeIdx] ?? DEMO_SECOND_INNINGS_MATCH;
 
   let activeMatch: MatchData = autoMatch;
-  let activeMode: 'match' | 'innings_break' | 'scoreboard' | 'past_predictions' = 'match';
+  let activeMode: 'match' | 'innings_break' | 'projected_history' | 'scoreboard' | 'past_predictions' = 'match';
   let activeScoreboardTeam: 0 | 1 = scoreboardTeamIndex;
 
   if (manualOverride === 'first_innings') {
@@ -402,6 +415,9 @@ export default function App() {
   } else if (manualOverride === 'innings_break') {
     activeMatch = DEMO_INNINGS_BREAK_MATCH;
     activeMode = 'innings_break';
+  } else if (manualOverride === 'projected_history') {
+    activeMatch = liveMatches.length > 0 ? autoMatch : DEMO_INNINGS_BREAK_MATCH;
+    activeMode = 'projected_history';
   } else if (manualOverride === 'scoreboard_0') {
     activeMatch = autoMatch;
     activeMode = 'scoreboard';
@@ -416,7 +432,7 @@ export default function App() {
     // When no live ODI match is running, always show PAST PREDICTIONS (never the demo match)
     activeMode = 'past_predictions';
   } else if (autoMatch.phase === 'innings_break') {
-    activeMode = 'innings_break';
+    activeMode = breakSubPage === 'projected_history' ? 'projected_history' : 'innings_break';
   } else if (inScoreboardBlock) {
     activeMode = 'scoreboard';
   } else {
@@ -494,6 +510,7 @@ export default function App() {
               { id: 'first_innings' as ManualOverride, label: '1st Inn' },
               { id: 'second_innings' as ManualOverride, label: '2nd Inn' },
               { id: 'innings_break' as ManualOverride, label: 'Break' },
+              { id: 'projected_history' as ManualOverride, label: 'Proj History' },
               { id: 'scoreboard_0' as ManualOverride, label: 'Scoreboard' },
               { id: 'past_predictions' as ManualOverride, label: 'Past 10' },
             ].map((btn) => (
@@ -627,7 +644,25 @@ export default function App() {
               isStreamMode={isStreamMode}
             />
           ) : activeMode === 'innings_break' ? (
-            <ScoreboardView match={activeMatch} teamIndex={0} isInningsBreak />
+            <ScoreboardView
+              match={activeMatch}
+              teamIndex={0}
+              isInningsBreak
+              isStreamMode={isStreamMode}
+              onShowProjectedHistory={() => {
+                setBreakSubPage('projected_history');
+                setManualOverride('projected_history');
+              }}
+            />
+          ) : activeMode === 'projected_history' ? (
+            <ProjectedScoreHistoryView
+              match={activeMatch}
+              isStreamMode={isStreamMode}
+              onShowScoreboard={() => {
+                setBreakSubPage('scoreboard');
+                setManualOverride('innings_break');
+              }}
+            />
           ) : activeMode === 'scoreboard' ? (
             <ScoreboardView match={activeMatch} teamIndex={activeScoreboardTeam} />
           ) : (
@@ -637,10 +672,10 @@ export default function App() {
 
         {/* BOTTOM SECTION — WHATSAPP + FOW + TICKER + DISCLAIMER + FOOTER */}
         <footer className="w-full border-t-[2px] border-[#FFD700]/75 pt-1 pb-1 px-8 flex flex-col items-center justify-end shrink-0 relative bg-black">
-          {/* Eye-catching WhatsApp Banner (prompts shown only on prediction match page) */}
+          {/* Eye-catching WhatsApp Banner with WINNING SCORE ? and SUCCESS PERCENTAGE ? */}
           <WhatsAppBanner
             phone="+91 9946263676"
-            showPredictionPrompts={activeMode === 'match'}
+            showPredictionPrompts
           />
 
           {/* Fall of Wickets */}
