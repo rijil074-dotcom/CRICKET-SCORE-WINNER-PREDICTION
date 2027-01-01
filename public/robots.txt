@@ -1,2 +1,4 @@
 User-agent: *
 Allow: /
+
+Sitemap: https://rmps-cricket-live.ai.studio/sitemap.xml
