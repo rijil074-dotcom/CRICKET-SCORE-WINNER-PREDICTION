@@ -456,7 +456,9 @@ export default function App() {
       : 'No live ODI match right now — Showing Past Predictions'
     : activeInnings.fallOfWickets.length > 0
       ? `Fall of wickets: ${activeInnings.fallOfWickets.join(', ')}`
-      : 'Fall of wickets: None yet';
+      : activeInnings.wickets > 0
+        ? `Fall of wickets: ${activeInnings.wickets} wicket${activeInnings.wickets > 1 ? 's' : ''} down`
+        : 'Fall of wickets: None yet';
 
   const tickerItems = isPastMode
     ? activePastSource.map(
@@ -679,7 +681,11 @@ export default function App() {
           />
 
           {/* Fall of Wickets */}
-          <div className="gold-3d font-bold text-[34px] leading-tight tracking-wide truncate max-w-full">
+          <div
+            className={`gold-3d font-bold leading-tight tracking-wide truncate max-w-full ${
+              fowText.length > 105 ? 'text-[22px]' : fowText.length > 75 ? 'text-[26px]' : 'text-[34px]'
+            }`}
+          >
             {fowText}
           </div>
 

@@ -289,12 +289,17 @@ function parseBatters(list: unknown[]): BatterRow[] {
       const sr =
         balls > 0 ? Number(((runs / balls) * 100).toFixed(1)) : asNum(b.strike_rate ?? b.sr, 0);
       const dismissal = asStr(b.dismissal ?? b.out_desc ?? b.status_text);
+      const dismissLower = dismissal.toLowerCase();
+      const explicitNotOut =
+        b.out === false || dismissLower.includes('not out') || dismissLower === 'batting';
+      const explicitOut =
+        b.out === true ||
+        Boolean(b.is_out) ||
+        (dismissal.length > 0 && !explicitNotOut);
+      const isOut = explicitOut;
       const isBatting =
-        Boolean(b.is_batting) ||
-        Boolean(b.on_strike) ||
-        dismissal.toLowerCase().includes('not out') ||
-        dismissal === 'batting';
-      const isOut = Boolean(b.is_out) || (dismissal.length > 0 && !isBatting);
+        !isOut &&
+        (Boolean(b.is_batting) || Boolean(b.on_strike) || explicitNotOut || balls > 0 || runs > 0);
       return {
         name: asStr(b.name ?? b.player_name ?? asObj(b.player)?.name, 'Batter'),
         runs,
@@ -311,7 +316,7 @@ function parseBatters(list: unknown[]): BatterRow[] {
 }
 
 function parseBowlers(list: unknown[]): BowlerRow[] {
-  return list
+  const rows = list
     .map((entry) => {
       const bw = asObj(entry);
       if (!bw) return null;
@@ -320,7 +325,9 @@ function parseBowlers(list: unknown[]): BowlerRow[] {
       const wickets = asNum(bw.wickets ?? bw.w, 0);
       const decOvers = Math.floor(overs) + ((overs % 1) * 10) / 6;
       const economy =
-        decOvers > 0 ? Number((runs / Math.max(0.1667, decOvers)).toFixed(2)) : asNum(bw.economy ?? bw.econ, 0);
+        decOvers > 0
+          ? Number((runs / Math.max(0.1667, decOvers)).toFixed(2))
+          : asNum(bw.economy ?? bw.econ, 0);
       return {
         name: asStr(bw.name ?? bw.player_name ?? asObj(bw.player)?.name, 'Bowler'),
         overs,
@@ -331,6 +338,33 @@ function parseBowlers(list: unknown[]): BowlerRow[] {
       };
     })
     .filter(Boolean) as BowlerRow[];
+
+  // If API did not flag is_current, highlight the bowler who is mid-over (decimal overs) or last active (< 10 ov)
+  if (rows.length > 0 && !rows.some((r) => r.isCurrent)) {
+    const midOver = rows.find((r) => {
+      const frac = Math.round((r.overs - Math.floor(r.overs)) * 10);
+      return frac > 0 && frac < 6;
+    });
+    if (midOver) {
+      midOver.isCurrent = true;
+    } else {
+      const lastOpen = [...rows].reverse().find((r) => r.overs < 10) ?? rows[rows.length - 1];
+      lastOpen.isCurrent = true;
+    }
+  }
+  return rows;
+}
+
+function formatShortPlayerName(fullName: string): string {
+  const trimmed = fullName.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'unknown') return trimmed || 'Unknown';
+  if (trimmed.includes(',')) {
+    const [last, first] = trimmed.split(',').map((s) => s.trim());
+    return first ? `${first[0]} ${last}` : last;
+  }
+  const parts = trimmed.split(/\s+/);
+  if (parts.length === 1) return parts[0];
+  return `${parts[0][0]} ${parts[parts.length - 1]}`;
 }
 
 function formatDateIst(iso: string): string {
@@ -344,24 +378,68 @@ function formatDateIst(iso: string): string {
   });
 }
 
+function extractManhattanStats(
+  item: RawObject,
+  inningNum: 1 | 2,
+): { scoreAt10?: number; runsLast3Overs?: number; runsLast5Overs?: number } {
+  const manhattanInnings = asArr(asObj(item.cricket_manhattan)?.innings)
+    .map(asObj)
+    .filter(Boolean) as RawObject[];
+  const found = manhattanInnings.find((w) => asNum(w.inning) === inningNum);
+  const oversArr = asArr(found?.overs)
+    .map(asObj)
+    .filter(Boolean) as RawObject[];
+  if (oversArr.length === 0) return {};
+
+  const sorted = [...oversArr].sort((a, b) => asNum(a.over) - asNum(b.over));
+  const scoreAt10 =
+    sorted.length >= 10
+      ? sorted
+          .filter((o) => asNum(o.over) <= 10)
+          .reduce((sum, o) => sum + asNum(o.runs, 0), 0)
+      : undefined;
+  const runsLast3Overs =
+    sorted.length >= 3
+      ? sorted.slice(-3).reduce((sum, o) => sum + asNum(o.runs, 0), 0)
+      : undefined;
+  const runsLast5Overs =
+    sorted.length >= 5
+      ? sorted.slice(-5).reduce((sum, o) => sum + asNum(o.runs, 0), 0)
+      : undefined;
+  return { scoreAt10, runsLast3Overs, runsLast5Overs };
+}
+
 function buildInningsFromSportScore(
   teamName: string,
   scoreInfo: { runs: number; wickets: number; overs: number },
   rawBatters: unknown[] = [],
   rawBowlers: unknown[] = [],
   isCompleted = false,
+  manhattanStats: { scoreAt10?: number; runsLast3Overs?: number; runsLast5Overs?: number } = {},
 ): InningsData {
   const batters = parseBatters(rawBatters);
   const bowlers = parseBowlers(rawBowlers);
   const top = [...batters].sort((a, b) => b.runs - a.runs)[0];
+  const outBatters = batters.filter((b) => b.isOut);
+  const lastOutBatter = outBatters.length > 0 ? outBatters[outBatters.length - 1] : undefined;
+  const fallOfWickets = outBatters.map(
+    (b, idx) => `${idx + 1}. ${formatShortPlayerName(b.name)} ${b.runs}`,
+  );
+
   return {
     teamName: teamName.toUpperCase(),
     runs: scoreInfo.runs,
     wickets: scoreInfo.wickets,
     overs: scoreInfo.overs,
+    scoreAt10: manhattanStats.scoreAt10,
+    runsLast3Overs: manhattanStats.runsLast3Overs,
+    runsLast5Overs: manhattanStats.runsLast5Overs,
     batters,
     bowlers,
-    fallOfWickets: [],
+    fallOfWickets,
+    lastOut: lastOutBatter
+      ? `${lastOutBatter.name} ${lastOutBatter.runs} (${lastOutBatter.balls})`
+      : undefined,
     topScorer: top ? `${top.name} ${top.runs} (${top.balls})` : undefined,
     battingIndex: 1.0,
     bowlingIndex: 1.0,
@@ -401,18 +479,32 @@ export function normalizeSportScoreMatch(item: RawObject): MatchData | null {
   const country = asStr(item.country);
   const timeIso = asStr(item.time);
 
+  // Primary source: SportScore scorecard.innings (live lineups field is null in API v2)
+  const scorecardInnings = asArr(asObj(item.scorecard)?.innings)
+    .map(asObj)
+    .filter(Boolean) as RawObject[];
+  const scFirst = scorecardInnings.find((inn) => asNum(inn.inning) === 1);
+  const scSecond = scorecardInnings.find((inn) => asNum(inn.inning) === 2);
+
+  // Fallback: legacy lineups object if scorecard is absent
   const lineupsObj = asObj(item.lineups);
   const homeBat = asArr(lineupsObj?.home_batting);
   const awayBat = asArr(lineupsObj?.away_batting);
   const homeBowl = asArr(lineupsObj?.home_bowling);
   const awayBowl = asArr(lineupsObj?.away_bowling);
 
+  const firstBatRaw = scFirst ? asArr(scFirst.batting) : isAwayFirst ? awayBat : homeBat;
+  const firstBowlRaw = scFirst ? asArr(scFirst.bowling) : isAwayFirst ? homeBowl : awayBowl;
+  const secondBatRaw = scSecond ? asArr(scSecond.batting) : isAwayFirst ? homeBat : awayBat;
+  const secondBowlRaw = scSecond ? asArr(scSecond.bowling) : isAwayFirst ? awayBowl : homeBowl;
+
   const firstInnings = buildInningsFromSportScore(
     firstTeam,
     firstScore,
-    isAwayFirst ? awayBat : homeBat,
-    isAwayFirst ? homeBowl : awayBowl,
+    firstBatRaw,
+    firstBowlRaw,
     phase !== 'first_innings',
+    extractManhattanStats(item, 1),
   );
 
   const secondInnings =
@@ -420,9 +512,10 @@ export function normalizeSportScoreMatch(item: RawObject): MatchData | null {
       ? buildInningsFromSportScore(
           secondTeam,
           secondScore,
-          isAwayFirst ? homeBat : awayBat,
-          isAwayFirst ? awayBowl : homeBowl,
+          secondBatRaw,
+          secondBowlRaw,
           isFinished,
+          extractManhattanStats(item, 2),
         )
       : undefined;
 
