@@ -4,12 +4,15 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AdSlotPlaceholder } from './components/AdSlotPlaceholder';
 import { BroadcastStage } from './components/BroadcastStage';
+import { MobileAppShell, MobileTab } from './components/mobile/MobileAppShell';
 import { WhatsAppBanner } from './components/WhatsAppBanner';
 import { MatchView } from './components/views/MatchView';
 import { PastPredictionsView, PastSubPage } from './components/views/PastPredictionsView';
 import { ProjectedScoreHistoryView } from './components/views/ProjectedScoreHistoryView';
 import { ScoreboardView } from './components/views/ScoreboardView';
+import { useAdaptiveLayout } from './hooks/useAdaptiveLayout';
 import {
   DEMO_FIRST_INNINGS_MATCH,
   DEMO_INNINGS_BREAK_MATCH,
@@ -99,9 +102,43 @@ export default function App() {
   const [showSponsorOverlay, setShowSponsorOverlay] = useState<boolean>(false);
   const [sponsorMedia, setSponsorMedia] = useState<SponsorMedia>(null);
   const [showVisitorAd, setShowVisitorAd] = useState<boolean>(false);
+  const { isMobileLayout, isTablet } = useAdaptiveLayout(isStreamMode);
+  const [mobileTab, setMobileTab] = useState<MobileTab>('live');
+  const [autoRotatePaused, setAutoRotatePaused] = useState<boolean>(false);
   const [audioMuted, setAudioMuted] = useState<boolean>(false);
   const [controlsVisible, setControlsVisible] = useState<boolean>(false);
   const [, setHistoryVersion] = useState<number>(0);
+
+  // Sync mobile tab & selected match with browser history for Android back button support
+  const handleChangeMobileTab = useCallback(
+    (nextTab: MobileTab, pushHistory = false) => {
+      setMobileTab(nextTab);
+      if (pushHistory && typeof window !== 'undefined' && window.history?.pushState) {
+        window.history.pushState(
+          { rmpsTab: nextTab, rmpsMatchIndex: matchIndexRef.current },
+          '',
+        );
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!isMobileLayout || isStreamMode) return;
+    const onPopState = (event: PopStateEvent) => {
+      const state = event.state as { rmpsTab?: MobileTab; rmpsMatchIndex?: number } | null;
+      if (state?.rmpsTab) {
+        setMobileTab(state.rmpsTab);
+        if (typeof state.rmpsMatchIndex === 'number') {
+          setMatchIndex(state.rmpsMatchIndex);
+        }
+      } else {
+        setMobileTab('live');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [isMobileLayout, isStreamMode]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const userMutedRef = useRef<boolean>(false);
@@ -233,13 +270,18 @@ export default function App() {
 
   // Rotate live match pages every 1 minute (60s); after every 2 rotations, run the VPS sponsor ad and resume
   useEffect(() => {
-    if (manualOverride !== null || showSponsorOverlay || inScoreboardBlock) {
+    if (
+      manualOverride !== null ||
+      showSponsorOverlay ||
+      inScoreboardBlock ||
+      (isMobileLayout && autoRotatePaused)
+    ) {
       return;
     }
     const id = window.setInterval(() => {
       rotationCountRef.current += 1;
 
-      if (rotationCountRef.current % AD_EVERY_ROTATIONS === 0 && sponsorMedia) {
+      if (rotationCountRef.current % AD_EVERY_ROTATIONS === 0 && sponsorMedia && !isMobileLayout) {
         setShowSponsorOverlay(true);
         return;
       }
@@ -249,7 +291,15 @@ export default function App() {
       }
     }, ROTATION_INTERVAL_MS);
     return () => window.clearInterval(id);
-  }, [displayMatches.length, manualOverride, showSponsorOverlay, inScoreboardBlock, sponsorMedia]);
+  }, [
+    displayMatches.length,
+    manualOverride,
+    showSponsorOverlay,
+    inScoreboardBlock,
+    sponsorMedia,
+    isMobileLayout,
+    autoRotatePaused,
+  ]);
 
   // Visitor mode only (!isStreamMode): show ad banner on open and re-trigger every 30s (exact PDF spec)
   useEffect(() => {
@@ -537,8 +587,8 @@ export default function App() {
       : `Match ${safeIdx + 1} of ${displayMatches.length}`;
 
   return (
-    <BroadcastStage>
-      {/* Continuous looping CC0 bamboo flute background music */}
+    <>
+      {/* Shared looping CC0 bamboo flute background music (persists across orientation & layout switches) */}
       <audio
         ref={audioRef}
         src="./assets/aistudio/music_flute_cc0_a0d3d14a.mp3"
@@ -547,7 +597,39 @@ export default function App() {
         preload="auto"
       />
 
-      {/* Subtle hover-only preview switcher in non-stream mode so user can inspect all 5 views */}
+      {/* Reserved desktop ad slot hook (non-visual, zero active ad networks) */}
+      <AdSlotPlaceholder variant="desktop-banner" slotId="rmps-desktop-banner" />
+
+      {isMobileLayout ? (
+        <MobileAppShell
+          istTime={istTime}
+          apiFresh={apiFresh}
+          isTablet={isTablet}
+          audioMuted={audioMuted}
+          onToggleAudio={toggleAudio}
+          hasLiveMatches={liveMatches.length > 0}
+          displayMatches={displayMatches}
+          activeMatch={activeMatch}
+          safeMatchIndex={safeIdx}
+          autoRotatePaused={autoRotatePaused}
+          onToggleAutoRotate={() => setAutoRotatePaused((p) => !p)}
+          onSelectMatchIndex={(idx) => {
+            matchIndexRef.current = idx;
+            setMatchIndex(idx);
+          }}
+          activeTab={mobileTab}
+          onChangeTab={handleChangeMobileTab}
+          pastPredictions={pastPredictions}
+          intlHistory={intlHistory}
+          pastSubPage={pastSubPage}
+          onSelectPastSubPage={setPastSubPage}
+          nextMatch={nextMatch}
+          manualOverride={manualOverride}
+          onSetManualOverride={setManualOverride}
+        />
+      ) : (
+        <BroadcastStage>
+          {/* Subtle hover-only preview switcher in non-stream mode so user can inspect all 5 views */}
       {!isStreamMode && (
         <div
           className="absolute top-0 left-1/2 -translate-x-1/2 z-50 h-14 flex items-start justify-center px-6"
@@ -847,6 +929,8 @@ export default function App() {
           </div>
         )}
       </div>
-    </BroadcastStage>
+        </BroadcastStage>
+      )}
+    </>
   );
 }
