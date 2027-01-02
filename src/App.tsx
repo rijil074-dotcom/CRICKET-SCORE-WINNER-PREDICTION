@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdSlotPlaceholder } from './components/AdSlotPlaceholder';
 import { BroadcastStage } from './components/BroadcastStage';
 import { MobileAppShell, MobileTab } from './components/mobile/MobileAppShell';
+import { PopupAdBar, PopupAdMedia } from './components/PopupAdBar';
 import { WhatsAppBanner } from './components/WhatsAppBanner';
 import { MatchView } from './components/views/MatchView';
 import { PastPredictionsView, PastSubPage } from './components/views/PastPredictionsView';
@@ -22,6 +23,7 @@ import {
   loadIntlHistory,
   loadPastPredictions,
   mergeAndSaveIntlHistory,
+  PREVIEW_META_TEXT,
   savePastPredictions,
 } from './data/demoData';
 import {
@@ -59,11 +61,9 @@ const SCOREBOARD_DURATION_MS = 60_000; // 60s total (30s per team)
 const BREAK_SUBPAGE_MS = 30_000; // rotate Innings Break Scoreboard <-> Projected Score History every 30s
 const PAST_ROTATE_MS = 30_000; // 30s per past prediction spotlight
 const PAST_SUBPAGE_MS = 20_000; // rotate Local Score -> Local Winner -> Intl Score -> Intl Winner every 20s
-const AD_EVERY_ROTATIONS = 2; // trigger VPS sponsor ad every 2 live match page turns
-const SPONSOR_IMAGE_DURATION_MS = 30_000; // 30s for image ads
-const SPONSOR_VIDEO_MAX_MS = 90_000; // safety fallback if video onEnded never fires
-const VISITOR_AD_INTERVAL_MS = 30_000; // PDF spec: every 30 s in visitor mode (never in ?stream=1)
-const VISITOR_AD_DISPLAY_MS = 15_000; // show visitor ad card for 15s per 30s cycle
+const AD_FIRST_DELAY_MS = 60_000; // First ad after 1 minute open
+const AD_REPEAT_INTERVAL_MS = 5 * 60_000; // Repeat every 5 minutes thereafter
+const AD_DISPLAY_DURATION_MS = 30_000; // Run ad for 30 seconds
 
 type SponsorMedia = { type: 'video' | 'image'; src: string } | null;
 
@@ -101,7 +101,9 @@ export default function App() {
   const [showLogo, setShowLogo] = useState<boolean>(true);
   const [showSponsorOverlay, setShowSponsorOverlay] = useState<boolean>(false);
   const [sponsorMedia, setSponsorMedia] = useState<SponsorMedia>(null);
+  const [popupMedia, setPopupMedia] = useState<PopupAdMedia | null>(null);
   const [showVisitorAd, setShowVisitorAd] = useState<boolean>(false);
+  const [popupAdMuted, setPopupAdMuted] = useState<boolean>(true);
   const { isMobileLayout, isTablet } = useAdaptiveLayout(isStreamMode);
   const [mobileTab, setMobileTab] = useState<MobileTab>('live');
   const [autoRotatePaused, setAutoRotatePaused] = useState<boolean>(false);
@@ -162,29 +164,47 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Probe VPS sponsor ad file inside /ads/ (mp4, png, jpg, or webp)
+  // Probe VPS sponsor ad (/ads/sponsor.*) and pop-up ad (/ads/popup.*) files
   useEffect(() => {
     let active = true;
-    const candidates: Array<{ type: 'video' | 'image'; src: string; mime: string }> = [
-      { type: 'video', src: './ads/sponsor.mp4', mime: 'video' },
-      { type: 'image', src: './ads/sponsor.png', mime: 'image' },
-      { type: 'image', src: './ads/sponsor.jpg', mime: 'image' },
-      { type: 'image', src: './ads/sponsor.webp', mime: 'image' },
-    ];
-    const probe = async () => {
+    const probeList = async (
+      candidates: Array<{ type: 'video' | 'image'; src: string; mime: string }>,
+    ): Promise<SponsorMedia> => {
       for (const item of candidates) {
         try {
           const res = await fetch(item.src, { method: 'HEAD' });
-          if (active && res.ok && res.headers.get('content-type')?.includes(item.mime)) {
-            setSponsorMedia({ type: item.type, src: item.src });
-            return;
+          if (res.ok && res.headers.get('content-type')?.includes(item.mime)) {
+            return { type: item.type, src: item.src };
           }
         } catch {
           // optional file missing on server
         }
       }
+      return null;
     };
-    probe();
+
+    const run = async () => {
+      const [mainAd, popAd] = await Promise.all([
+        probeList([
+          { type: 'video', src: './ads/sponsor.mp4', mime: 'video' },
+          { type: 'image', src: './ads/sponsor.png', mime: 'image' },
+          { type: 'image', src: './ads/sponsor.jpg', mime: 'image' },
+          { type: 'image', src: './ads/sponsor.webp', mime: 'image' },
+        ]),
+        probeList([
+          { type: 'video', src: './ads/popup.mp4', mime: 'video' },
+          { type: 'image', src: './ads/popup.png', mime: 'image' },
+          { type: 'image', src: './ads/popup.jpg', mime: 'image' },
+          { type: 'image', src: './ads/popup.webp', mime: 'image' },
+        ]),
+      ]);
+      if (!active) return;
+      if (mainAd) setSponsorMedia(mainAd);
+      if (popAd) setPopupMedia(popAd);
+      else if (mainAd) setPopupMedia(mainAd);
+    };
+
+    run();
     return () => {
       active = false;
     };
@@ -268,7 +288,7 @@ export default function App() {
     }
   }, [sponsorMedia, isStreamMode]);
 
-  // Rotate live match pages every 1 minute (60s); after every 2 rotations, run the VPS sponsor ad and resume
+  // Rotate live match pages every 1 minute (60s)
   useEffect(() => {
     if (
       manualOverride !== null ||
@@ -280,12 +300,6 @@ export default function App() {
     }
     const id = window.setInterval(() => {
       rotationCountRef.current += 1;
-
-      if (rotationCountRef.current % AD_EVERY_ROTATIONS === 0 && sponsorMedia && !isMobileLayout) {
-        setShowSponsorOverlay(true);
-        return;
-      }
-
       if (displayMatches.length > 1) {
         setMatchIndex((prev) => (prev + 1) % displayMatches.length);
       }
@@ -296,42 +310,53 @@ export default function App() {
     manualOverride,
     showSponsorOverlay,
     inScoreboardBlock,
-    sponsorMedia,
     isMobileLayout,
     autoRotatePaused,
   ]);
 
-  // Visitor mode only (!isStreamMode): show ad banner on open and re-trigger every 30s (exact PDF spec)
+  // Ad schedule: first ad after 1 minute open (runs 30s), then repeats every 5 minutes (runs 30s).
+  // Runs full-screen sponsor overlay if /ads/sponsor.* exists; in visitor mode also displays default-muted pop-up ad bar.
   useEffect(() => {
-    if (isStreamMode) return;
-    setShowVisitorAd(true);
-    const id = window.setInterval(() => {
-      setShowVisitorAd(true);
-    }, VISITOR_AD_INTERVAL_MS);
-    return () => window.clearInterval(id);
-  }, [isStreamMode]);
+    let repeatTimer: number | undefined;
+    const fireCycle = () => {
+      if (sponsorMedia) {
+        setShowSponsorOverlay(true);
+      }
+      if (!isStreamMode) {
+        setShowVisitorAd(true);
+      }
+    };
+
+    const firstTimer = window.setTimeout(() => {
+      fireCycle();
+      repeatTimer = window.setInterval(fireCycle, AD_REPEAT_INTERVAL_MS);
+    }, AD_FIRST_DELAY_MS);
+
+    return () => {
+      window.clearTimeout(firstTimer);
+      if (repeatTimer !== undefined) window.clearInterval(repeatTimer);
+    };
+  }, [sponsorMedia, isStreamMode]);
 
   // Advance to the next match right after a full-screen VPS sponsor ad finishes
   const finishSponsorAd = useCallback(() => {
     setShowSponsorOverlay(false);
-    setShowVisitorAd(false);
     if (displayMatches.length > 1 && manualOverride === null) {
       setMatchIndex((prev) => (prev + 1) % displayMatches.length);
     }
   }, [displayMatches.length, manualOverride]);
 
-  // Auto-close sponsor image overlay after 30s (or video after safety timeout)
+  // Auto-close full-screen sponsor ad after 30s
   useEffect(() => {
-    if (!showSponsorOverlay || !sponsorMedia) return;
-    const duration = sponsorMedia.type === 'video' ? SPONSOR_VIDEO_MAX_MS : SPONSOR_IMAGE_DURATION_MS;
-    const timer = window.setTimeout(finishSponsorAd, duration);
+    if (!showSponsorOverlay) return;
+    const timer = window.setTimeout(finishSponsorAd, AD_DISPLAY_DURATION_MS);
     return () => window.clearTimeout(timer);
-  }, [showSponsorOverlay, sponsorMedia, finishSponsorAd]);
+  }, [showSponsorOverlay, finishSponsorAd]);
 
-  // Auto-hide corner visitor ad after 15s so scores stay unobstructed before next 30s cycle
+  // Auto-close pop-up ad after 30s
   useEffect(() => {
     if (!showVisitorAd) return;
-    const timer = window.setTimeout(() => setShowVisitorAd(false), VISITOR_AD_DISPLAY_MS);
+    const timer = window.setTimeout(() => setShowVisitorAd(false), AD_DISPLAY_DURATION_MS);
     return () => window.clearTimeout(timer);
   }, [showVisitorAd]);
 
@@ -452,17 +477,19 @@ export default function App() {
     };
   }, []);
 
-  // Pause background flute music while a video sponsor ad plays so audio tracks never clash
+  // Pause background flute music while a main video sponsor ad plays OR while viewer unmutes a pop-up video ad
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
-    if (showSponsorOverlay && sponsorMedia?.type === 'video') {
+    const mainVideoPlaying = showSponsorOverlay && sponsorMedia?.type === 'video';
+    const popupVideoUnmuted = showVisitorAd && popupMedia?.type === 'video' && !popupAdMuted;
+    if (mainVideoPlaying || popupVideoUnmuted) {
       el.pause();
     } else if (!userMutedRef.current) {
       el.volume = 0.25;
       el.play().catch(() => {});
     }
-  }, [showSponsorOverlay, sponsorMedia]);
+  }, [showSponsorOverlay, sponsorMedia, showVisitorAd, popupMedia, popupAdMuted]);
 
   const toggleAudio = () => {
     const nextMuted = !audioMuted;
@@ -601,32 +628,65 @@ export default function App() {
       <AdSlotPlaceholder variant="desktop-banner" slotId="rmps-desktop-banner" />
 
       {isMobileLayout ? (
-        <MobileAppShell
-          istTime={istTime}
-          apiFresh={apiFresh}
-          isTablet={isTablet}
-          audioMuted={audioMuted}
-          onToggleAudio={toggleAudio}
-          hasLiveMatches={liveMatches.length > 0}
-          displayMatches={displayMatches}
-          activeMatch={activeMatch}
-          safeMatchIndex={safeIdx}
-          autoRotatePaused={autoRotatePaused}
-          onToggleAutoRotate={() => setAutoRotatePaused((p) => !p)}
-          onSelectMatchIndex={(idx) => {
-            matchIndexRef.current = idx;
-            setMatchIndex(idx);
-          }}
-          activeTab={mobileTab}
-          onChangeTab={handleChangeMobileTab}
-          pastPredictions={pastPredictions}
-          intlHistory={intlHistory}
-          pastSubPage={pastSubPage}
-          onSelectPastSubPage={setPastSubPage}
-          nextMatch={nextMatch}
-          manualOverride={manualOverride}
-          onSetManualOverride={setManualOverride}
-        />
+        <>
+          <MobileAppShell
+            istTime={istTime}
+            apiFresh={apiFresh}
+            isTablet={isTablet}
+            audioMuted={audioMuted}
+            onToggleAudio={toggleAudio}
+            hasLiveMatches={liveMatches.length > 0}
+            displayMatches={displayMatches}
+            activeMatch={activeMatch}
+            safeMatchIndex={safeIdx}
+            autoRotatePaused={autoRotatePaused}
+            onToggleAutoRotate={() => setAutoRotatePaused((p) => !p)}
+            onSelectMatchIndex={(idx) => {
+              matchIndexRef.current = idx;
+              setMatchIndex(idx);
+            }}
+            activeTab={mobileTab}
+            onChangeTab={handleChangeMobileTab}
+            pastPredictions={pastPredictions}
+            intlHistory={intlHistory}
+            pastSubPage={pastSubPage}
+            onSelectPastSubPage={setPastSubPage}
+            nextMatch={nextMatch}
+            manualOverride={manualOverride}
+            onSetManualOverride={setManualOverride}
+          />
+          <PopupAdBar
+            visible={!isStreamMode && showVisitorAd && !showSponsorOverlay}
+            media={popupMedia}
+            position="bottom"
+            isMobile
+            onClose={() => setShowVisitorAd(false)}
+            onMuteChange={setPopupAdMuted}
+          />
+          {showSponsorOverlay && sponsorMedia && (
+            <div className="fixed inset-0 z-50 bg-black flex items-center justify-center">
+              {sponsorMedia.type === 'video' ? (
+                <video
+                  src={sponsorMedia.src}
+                  autoPlay
+                  muted={audioMuted}
+                  playsInline
+                  onEnded={finishSponsorAd}
+                  onError={finishSponsorAd}
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <img
+                  src={sponsorMedia.src}
+                  alt="Sponsor Advertisement"
+                  referrerPolicy="no-referrer"
+                  onError={finishSponsorAd}
+                  className="w-full h-full object-contain"
+                />
+              )}
+            </div>
+          )}
+        </>
       ) : (
         <BroadcastStage>
           {/* Subtle hover-only preview switcher in non-stream mode so user can inspect all 5 views */}
@@ -744,7 +804,9 @@ export default function App() {
                 ? nextMatch
                   ? nextMatch.seriesLine
                   : 'Updates automatically every 15 seconds via SportScore'
-                : activeMatch.tossLine}
+                : activeMatch.isDemo
+                  ? PREVIEW_META_TEXT
+                  : activeMatch.tossLine}
             </div>
           </div>
 
@@ -907,27 +969,15 @@ export default function App() {
           </div>
         )}
 
-        {/* Visitor Mode Ad Fallback (only shown in non-stream mode if no VPS /ads/sponsor.* file is uploaded yet) */}
-        {!isStreamMode && showVisitorAd && (
-          <div className="absolute bottom-[235px] right-8 z-30 w-[360px] bg-black/95 border border-[#FFD700]/70 px-5 py-4 text-center">
-            <div className="text-[14px] uppercase tracking-[0.2em] text-[#FFD700]/80">
-              Sponsored
-            </div>
-            <div className="text-[22px] font-bold gold-3d-sm mt-1">
-              Promote Your Brand Here
-            </div>
-            <div className="text-[20px] whatsapp-bright font-bold mt-1 tabular-nums">
-              +91 9946263676
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowVisitorAd(false)}
-              className="mt-2 px-4 py-1 text-[16px] border border-[#FFD700]/60 text-[#FFD700] hover:bg-[#FFD700]/20 cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
-        )}
+        {/* Pop-up Ad Bar (visitor mode only, ALWAYS default MUTED — plays sound only on explicit Unmute) */}
+        <PopupAdBar
+          visible={!isStreamMode && showVisitorAd && !showSponsorOverlay}
+          media={popupMedia}
+          position="bottom"
+          isMobile={false}
+          onClose={() => setShowVisitorAd(false)}
+          onMuteChange={setPopupAdMuted}
+        />
       </div>
         </BroadcastStage>
       )}

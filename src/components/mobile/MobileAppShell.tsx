@@ -12,6 +12,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { PREVIEW_META_TEXT } from '../../data/demoData';
 import {
   calculateChaseSuccessPercent,
   calculateModelA,
@@ -633,6 +634,11 @@ export function MobileAppShell({
                     <div className="text-[12px] font-sans text-[#00F5FF]/90 mt-1 font-medium">
                       {activeMatch.tossLine}
                     </div>
+                    {activeMatch.isDemo && (
+                      <div className="text-[11px] font-sans text-[#FFD700]/90 mt-1.5 pt-1.5 border-t border-[#FFD700]/15 leading-snug">
+                        {PREVIEW_META_TEXT}
+                      </div>
+                    )}
                     {manualOverride !== null && (
                       <button
                         type="button"

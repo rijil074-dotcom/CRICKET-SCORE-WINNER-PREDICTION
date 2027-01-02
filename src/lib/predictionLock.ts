@@ -456,7 +456,13 @@ export interface LockedMeta {
 }
 
 export function getLockedFirstInningsMeta(match: MatchData): LockedMeta | null {
-  if (match.isDemo) return null;
+  if (match.isDemo) {
+    const lastCp = match.firstInningsHistory?.[match.firstInningsHistory.length - 1];
+    if (lastCp && lastCp.over < 50) {
+      return { over: lastCp.over, score: `${lastCp.runs}/${lastCp.wickets}` };
+    }
+    return null;
+  }
   const lock = loadStore()[match.id];
   const over = lock?.frozenAtOver ?? lock?.lastCompletedOver ?? lock?.lastLiveOver;
   const runs = lock?.frozenAtRuns ?? lock?.lastCompletedOverRuns ?? lock?.lastLiveRuns;
@@ -470,6 +476,9 @@ export function getLockedFirstInningsMeta(match: MatchData): LockedMeta | null {
 
 export function getLockedWinnerMeta(match: MatchData): LockedMeta | null {
   if (match.isDemo) {
+    if (match.winnerStreakOver !== undefined && match.winnerStreakOver < 50 && match.winnerStreakScore) {
+      return { over: match.winnerStreakOver, score: match.winnerStreakScore };
+    }
     return getDemoWinnerStreakMeta(match);
   }
   const lock = loadStore()[match.id];
@@ -551,6 +560,10 @@ export function getDemoWinnerStreakMeta(match: MatchData): LockedMeta | null {
  */
 export function getFirstInningsProjectionHistory(match: MatchData): ProjectedScoreCheckpoint[] {
   const fi = match.firstInnings;
+
+  if (match.isDemo && match.firstInningsHistory && match.firstInningsHistory.length > 0) {
+    return [...match.firstInningsHistory].sort((a, b) => a.over - b.over);
+  }
 
   if (match.isDemo) {
     // Deterministic realistic scoring progression anchored to the demo match's known scoreAt10,
