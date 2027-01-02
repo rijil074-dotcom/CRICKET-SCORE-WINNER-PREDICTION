@@ -1,7 +1,7 @@
 import { MatchData, ProjectedScoreCheckpoint } from '../types/cricket';
 import { calculateModelA, calculateModelB, ModelBResult } from './models';
 
-const LOCK_STORAGE_KEY = 'rmps_locked_predictions_v1';
+const LOCK_STORAGE_KEY = 'rmps_locked_predictions_v2';
 
 export const PROJECTION_CHECKPOINT_OVERS = [
   5, 10, 15, 20, 25, 30, 35, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49,

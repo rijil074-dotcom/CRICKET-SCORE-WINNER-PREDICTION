@@ -398,6 +398,26 @@ export function calculateModelB(input: ModelBInput): ModelBResult {
   };
 }
 
+/**
+ * Estimates the chasing team's win probability (0..100%) from Model B's projected total vs target.
+ * Exactly 50% on a tie; scales smoothly above/below 50% based on (projectedTotal - target).
+ */
+export function calculateChaseSuccessPercent(
+  modelB: ModelBResult,
+  target: number,
+  isFinished = false,
+): number {
+  if (modelB.runsNeeded <= 0) return 100;
+  if (isFinished) {
+    if (modelB.decision === 'tie') return 50;
+    return modelB.decision === 'chase_wins' ? 100 : 0;
+  }
+  const diff = modelB.projectedTotal - target;
+  if (Math.abs(diff) < 0.05) return 50;
+  const prob = 100 / (1 + Math.exp(-diff / 18));
+  return clip(Math.round(prob), 1, 99);
+}
+
 export function formatOrdinal(n: number): string {
   const abs = Math.floor(Math.abs(n));
   const mod100 = abs % 100;

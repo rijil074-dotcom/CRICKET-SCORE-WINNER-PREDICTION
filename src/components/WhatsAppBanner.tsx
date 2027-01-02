@@ -1,38 +1,51 @@
 interface WhatsAppBannerProps {
   phone?: string;
   showPredictionPrompts?: boolean;
+  winningScore?: number | null;
+  successPercent?: number | null;
 }
 
 export function WhatsAppBanner({
   phone = '+91 9946263676',
   showPredictionPrompts = true,
+  winningScore = null,
+  successPercent = null,
 }: WhatsAppBannerProps) {
+  const hasWinningScore = winningScore !== null && Number.isFinite(winningScore);
+  const hasSuccessPercent = successPercent !== null && Number.isFinite(successPercent);
+
   return (
     <div
       className={`w-full max-w-[1856px] mx-auto px-4 flex items-center py-0.5 leading-none ${
-        showPredictionPrompts ? 'justify-between gap-6' : 'justify-center gap-5'
+        showPredictionPrompts ? 'justify-between gap-4' : 'justify-center gap-5'
       }`}
     >
-      {/* Left: WINNING SCORE + blinking ? (prediction page only) */}
+      {/* Left: WINNING SCORE + Model B 2nd-innings projected score (or blinking ?) */}
       {showPredictionPrompts && (
         <div className="flex items-center justify-start whitespace-nowrap shrink-0">
-          <span className="gold-3d font-bold uppercase tracking-wide text-[42px] leading-none">
-            WINNING SCORE
+          <span className="gold-3d font-bold uppercase tracking-wide text-[40px] leading-none">
+            SCORING CAPACITY
           </span>
-          <span
-            className="cyan-bright animate-blink-q font-bold text-[56px] leading-none ml-2.5"
-            aria-hidden="true"
-          >
-            ?
-          </span>
+          {hasWinningScore ? (
+            <span className="cyan-bright font-bold tabular-nums text-[50px] leading-none ml-3">
+              {Math.round(winningScore)}
+            </span>
+          ) : (
+            <span
+              className="cyan-bright animate-blink-q font-bold text-[56px] leading-none ml-2.5"
+              aria-hidden="true"
+            >
+              ?
+            </span>
+          )}
         </div>
       )}
 
       {/* Center: WhatsApp icon + phone number */}
       <div className="flex items-center justify-center gap-3.5 shrink-0">
         <svg
-          width={showPredictionPrompts ? '50' : '58'}
-          height={showPredictionPrompts ? '50' : '58'}
+          width={showPredictionPrompts ? '48' : '58'}
+          height={showPredictionPrompts ? '48' : '58'}
           viewBox="0 0 32 32"
           fill="none"
           aria-hidden="true"
@@ -46,25 +59,31 @@ export function WhatsAppBanner({
         </svg>
         <span
           className={`whatsapp-bright font-bold tracking-wider tabular-nums leading-none whitespace-nowrap ${
-            showPredictionPrompts ? 'text-[52px]' : 'text-[62px]'
+            showPredictionPrompts ? 'text-[48px]' : 'text-[62px]'
           }`}
         >
           {phone}
         </span>
       </div>
 
-      {/* Right: SUCCESS PERCENTAGE + blinking ? (prediction page only) */}
+      {/* Right: SUCCESS PERCENTAGE + chase win probability % (or blinking ?) */}
       {showPredictionPrompts && (
         <div className="flex items-center justify-end whitespace-nowrap shrink-0">
-          <span className="gold-3d font-bold uppercase tracking-wide text-[42px] leading-none">
+          <span className="gold-3d font-bold uppercase tracking-wide text-[40px] leading-none">
             SUCCESS PERCENTAGE
           </span>
-          <span
-            className="neon-bright animate-blink-q font-bold text-[56px] leading-none ml-2.5"
-            aria-hidden="true"
-          >
-            ?
-          </span>
+          {hasSuccessPercent ? (
+            <span className="neon-bright font-bold tabular-nums text-[50px] leading-none ml-3">
+              {Math.round(successPercent)}%
+            </span>
+          ) : (
+            <span
+              className="neon-bright animate-blink-q font-bold text-[56px] leading-none ml-2.5"
+              aria-hidden="true"
+            >
+              ?
+            </span>
+          )}
         </div>
       )}
     </div>

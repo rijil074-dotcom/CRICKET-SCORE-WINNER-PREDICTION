@@ -67,9 +67,10 @@ export function MatchView({ match }: MatchViewProps) {
     activeInnings.bowlers.find((b) => b.isCurrent) ??
     activeInnings.bowlers[activeInnings.bowlers.length - 1];
 
-  // After the first innings finishes, always keep the frozen projected score from the previous completed over
+  // After the first innings finishes, always keep the frozen projected score from the previous completed over.
+  // Never show the actual final score as if it were a projected score when no live projection was captured.
   const firstInningsNumber = firstDone
-    ? lockedFirstScore ?? match.firstInnings.lockedProjectedScore ?? match.firstInnings.runs
+    ? lockedFirstScore ?? match.firstInnings.lockedProjectedScore ?? null
     : modelA
       ? modelA.projectedScore
       : null;
@@ -117,6 +118,10 @@ export function MatchView({ match }: MatchViewProps) {
               >
                 {firstInningsNumber}
               </span>
+            ) : firstDone ? (
+              <span className="cyan-bright text-[38px] font-bold leading-tight">
+                Not recorded live
+              </span>
             ) : (
               <span className="cyan-bright text-[44px] font-bold leading-tight">
                 Available from Over 5
@@ -126,7 +131,7 @@ export function MatchView({ match }: MatchViewProps) {
 
           <div className="leading-tight tabular-nums gold-3d font-bold text-[30px]">
             {isChase || firstDone
-              ? `Final Score: ${match.firstInnings.runs}/${match.firstInnings.wickets} (${formatOversDisplay(match.firstInnings.overs)} ov)`
+              ? `Final: ${match.firstInnings.runs}/${match.firstInnings.wickets} (${formatOversDisplay(match.firstInnings.overs)} ov)`
               : `Updated at over ${formatOversDisplay(match.firstInnings.overs)} · ${match.firstInnings.runs}/${match.firstInnings.wickets}`}
           </div>
           {(isChase || firstDone) && lockedFirstMeta && lockedFirstMeta.over < 50 && (

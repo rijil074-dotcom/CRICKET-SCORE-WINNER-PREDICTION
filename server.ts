@@ -211,10 +211,57 @@ function extractManhattanAt10AndLast3(
   return { scoreAt10, runsLast3Overs };
 }
 
+function detectIsAwayFirst(
+  src: RawObject,
+  item: RawObject,
+  hInn: { runs: number; wickets: number; overs: number },
+  aInn: { runs: number; wickets: number; overs: number },
+): boolean {
+  const statusText = asStr(src.status_text ?? item.status_text).toLowerCase();
+  const homeHasData = hInn.overs > 0 || hInn.runs > 0;
+  const awayHasData = aInn.overs > 0 || aInn.runs > 0;
+
+  if (awayHasData && !homeHasData) return true;
+  if (homeHasData && !awayHasData) return false;
+
+  const wormInnings = asArr(asObj(src.cricket_worm ?? item.cricket_worm)?.innings)
+    .map(asObj)
+    .filter(Boolean) as RawObject[];
+  const firstWorm = wormInnings.find((w) => asNum(w.inning) === 1);
+  if (firstWorm) {
+    const wormTeam = asStr(firstWorm.team).toLowerCase();
+    if (wormTeam === 'away') return true;
+    if (wormTeam === 'home') return false;
+  }
+
+  if (awayHasData && homeHasData) {
+    if (statusText.includes('1st innings (home)')) return true;
+    if (statusText.includes('1st innings (away)')) return false;
+    if (statusText.includes('2nd innings (home)')) return true;
+    if (statusText.includes('2nd innings (away)')) return false;
+
+    const awayDone = aInn.overs >= 50 || aInn.wickets >= 10;
+    const homeDone = hInn.overs >= 50 || hInn.wickets >= 10;
+    if (awayDone && !homeDone) return true;
+    if (homeDone && !awayDone) return false;
+
+    const winnerKey = asStr(src.winner ?? item.winner).toLowerCase();
+    const resultText = asStr(src.result_text ?? item.result_text).toLowerCase();
+    if (winnerKey === 'home' && resultText.includes('wicket')) return true;
+    if (winnerKey === 'away' && resultText.includes('run')) return true;
+    if (winnerKey === 'away' && resultText.includes('wicket')) return false;
+    if (winnerKey === 'home' && resultText.includes('run')) return false;
+    if (aInn.overs >= 50 && hInn.overs < 50 && hInn.runs > aInn.runs) return true;
+    if (hInn.overs >= 50 && aInn.overs < 50 && aInn.runs > hInn.runs) return false;
+  }
+
+  return statusText.includes('1st innings (away)');
+}
+
 function updateMatchRecord(item: RawObject, detail?: RawObject): boolean {
   const src = detail ?? item;
   const slug = extractSlugFromUrl(asStr(src.url || item.url));
-  if (!slug) return false;
+  if (!slug || slug === 'constructor' || slug === 'prototype') return false;
 
   const homeName = asStr(src.home ?? item.home, 'HOME').toUpperCase();
   const awayName = asStr(src.away ?? item.away, 'AWAY').toUpperCase();
@@ -225,10 +272,11 @@ function updateMatchRecord(item: RawObject, detail?: RawObject): boolean {
   const statusText = asStr(src.status_text ?? item.status_text).toLowerCase();
   const isFinished = status === 'finished' || statusText === 'finished';
   const isBreak = statusText.includes('break');
-  const isAwayFirst = statusText.includes('1st innings (away)') || (aInn.overs > 0 && hInn.overs === 0);
+  const isAwayFirst = detectIsAwayFirst(src, item, hInn, aInn);
 
   const firstTeam = isAwayFirst ? awayName : homeName;
-  const chaseTeam = isAwayFirst ? homeName : awayName;
+  const secondTeam = isAwayFirst ? homeName : awayName;
+  const chaseTeam = secondTeam;
   const firstScore = isAwayFirst ? aInn : hInn;
   const chaseScore = isAwayFirst ? hInn : aInn;
   const venue = asStr(src.country ?? item.country ?? src.competition ?? item.competition);
@@ -249,17 +297,22 @@ function updateMatchRecord(item: RawObject, detail?: RawObject): boolean {
     chaseScore.wickets >= 10 ||
     chaseScore.overs >= 50;
 
+  const expectedTitle = `${firstTeam} v ${chaseTeam}`;
   const nowIso = new Date().toISOString();
-  const existing: ServerMatchLock = store[slug] ?? {
-    matchId: slug,
-    matchTitle: `${firstTeam} v ${chaseTeam}`,
-    lastUpdatedAt: nowIso,
-    isFirstInningsLocked: false,
-    firstInningsCheckpoints: {},
-    isMatchLocked: false,
-  };
+  const prevStored = Object.prototype.hasOwnProperty.call(store, slug) ? store[slug] : undefined;
+  const existing: ServerMatchLock =
+    prevStored && prevStored.matchTitle === expectedTitle
+      ? prevStored
+      : {
+          matchId: slug,
+          matchTitle: expectedTitle,
+          lastUpdatedAt: nowIso,
+          isFirstInningsLocked: false,
+          firstInningsCheckpoints: {},
+          isMatchLocked: false,
+        };
 
-  let changed = false;
+  let changed = Boolean(prevStored && prevStored.matchTitle !== expectedTitle);
 
   // 1. Backfill from cricket_worm when available (released by SportScore when match ends)
   const wormInnings = asArr(asObj(src.cricket_worm)?.innings)

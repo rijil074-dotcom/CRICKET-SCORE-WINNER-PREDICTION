@@ -447,6 +447,58 @@ function buildInningsFromSportScore(
   };
 }
 
+function detectIsAwayFirst(
+  src: RawObject,
+  hInn: { runs: number; wickets: number; overs: number },
+  aInn: { runs: number; wickets: number; overs: number },
+): boolean {
+  const statusText = asStr(src.status_text).toLowerCase();
+  const homeHasData = hInn.overs > 0 || hInn.runs > 0;
+  const awayHasData = aInn.overs > 0 || aInn.runs > 0;
+
+  // 1. Only one team has started batting -> that team batted first
+  if (awayHasData && !homeHasData) return true;
+  if (homeHasData && !awayHasData) return false;
+
+  // 2. Authoritative cricket_worm inning 1 team (available after match finishes)
+  const wormInnings = asArr(asObj(src.cricket_worm)?.innings)
+    .map(asObj)
+    .filter(Boolean) as RawObject[];
+  const firstWorm = wormInnings.find((w) => asNum(w.inning) === 1);
+  if (firstWorm) {
+    const wormTeam = asStr(firstWorm.team).toLowerCase();
+    if (wormTeam === 'away') return true;
+    if (wormTeam === 'home') return false;
+  }
+
+  // 3. When both teams have batted, SportScore labels each team's batting turn as
+  // "1st innings (home)" or "1st innings (away)" — meaning that team is batting NOW (2nd).
+  if (awayHasData && homeHasData) {
+    if (statusText.includes('1st innings (home)')) return true;
+    if (statusText.includes('1st innings (away)')) return false;
+    if (statusText.includes('2nd innings (home)')) return true;
+    if (statusText.includes('2nd innings (away)')) return false;
+
+    // 4. Which team's innings is already finished (50 overs or all out)?
+    const awayDone = aInn.overs >= 50 || aInn.wickets >= 10;
+    const homeDone = hInn.overs >= 50 || hInn.wickets >= 10;
+    if (awayDone && !homeDone) return true;
+    if (homeDone && !awayDone) return false;
+
+    // 5. Fallback using finished winner / result text
+    const winnerKey = asStr(src.winner).toLowerCase();
+    const resultText = asStr(src.result_text).toLowerCase();
+    if (winnerKey === 'home' && resultText.includes('wicket')) return true;
+    if (winnerKey === 'away' && resultText.includes('run')) return true;
+    if (winnerKey === 'away' && resultText.includes('wicket')) return false;
+    if (winnerKey === 'home' && resultText.includes('run')) return false;
+    if (aInn.overs >= 50 && hInn.overs < 50 && hInn.runs > aInn.runs) return true;
+    if (hInn.overs >= 50 && aInn.overs < 50 && aInn.runs > hInn.runs) return false;
+  }
+
+  return statusText.includes('1st innings (away)');
+}
+
 export function normalizeSportScoreMatch(item: RawObject): MatchData | null {
   const homeName = asStr(item.home, 'HOME').toUpperCase();
   const awayName = asStr(item.away, 'AWAY').toUpperCase();
@@ -459,7 +511,7 @@ export function normalizeSportScoreMatch(item: RawObject): MatchData | null {
   const aInn = getInningsObj(item.away_innings);
 
   const statusText = asStr(item.status_text).toLowerCase();
-  const isAwayFirst = statusText.includes('1st innings (away)') || (aInn.overs > 0 && hInn.overs === 0);
+  const isAwayFirst = detectIsAwayFirst(item, hInn, aInn);
 
   const firstTeam = isAwayFirst ? awayName : homeName;
   const secondTeam = isAwayFirst ? homeName : awayName;
@@ -468,7 +520,9 @@ export function normalizeSportScoreMatch(item: RawObject): MatchData | null {
 
   const isFinished = isFinishedStatus(item);
   const isBreak = statusText.includes('break');
-  const isChase = !isBreak && (statusText.includes('2nd innings') || secondScore.overs > 0 || secondScore.runs > 0);
+  const isChase =
+    !isBreak &&
+    (secondScore.overs > 0 || secondScore.runs > 0 || statusText.includes('2nd innings'));
 
   let phase: MatchPhase = 'first_innings';
   if (isFinished) phase = 'completed';
@@ -531,6 +585,14 @@ export function normalizeSportScoreMatch(item: RawObject): MatchData | null {
     });
 
   const wormExtras = extractWormHistoryAndStreak(item, firstTeam, secondTeam, firstScore, secondScore, isAwayFirst);
+  const resultStr = asStr(item.result_text);
+  const tossLine =
+    resultStr ||
+    (phase === 'second_innings'
+      ? '2nd Innings · Live Chase'
+      : phase === 'innings_break'
+        ? 'Innings Break'
+        : '1st Innings · Live');
 
   return {
     id,
@@ -539,14 +601,14 @@ export function normalizeSportScoreMatch(item: RawObject): MatchData | null {
     seriesLine: `${comp}${country ? ` · ${country}` : ''}`,
     venue: country || comp,
     dateLabel,
-    tossLine: asStr(item.result_text) || asStr(item.status_text) || 'Live ODI Match',
+    tossLine,
     phase,
     target: phase !== 'first_innings' ? firstScore.runs + 1 : undefined,
     firstInnings,
     secondInnings,
     isDemo: false,
     updatedAt: now.toISOString(),
-    finalWinner: asStr(item.result_text) || undefined,
+    finalWinner: resultStr || undefined,
     firstInningsHistory: wormExtras.firstInningsHistory,
     winnerStreakOver: wormExtras.winnerStreakOver,
     winnerStreakScore: wormExtras.winnerStreakScore,

@@ -21,8 +21,14 @@ import {
   mergeAndSaveIntlHistory,
   savePastPredictions,
 } from './data/demoData';
-import { formatOversDisplay } from './lib/models';
 import {
+  calculateChaseSuccessPercent,
+  calculateModelB,
+  formatOversDisplay,
+} from './lib/models';
+import {
+  getLockedWinnerCall,
+  isMatchFinished,
   mergeServerHistory,
   recordMatchPredictions,
   ServerMatchLock,
@@ -473,6 +479,29 @@ export default function App() {
   const activePastSource = isIntlPast ? intlHistory : pastPredictions;
   const spotlightPast = activePastSource[pastSpotlight % Math.max(1, activePastSource.length)];
 
+  const isBannerChase =
+    !isPastMode &&
+    (activeMatch.phase === 'second_innings' || activeMatch.phase === 'completed') &&
+    Boolean(activeMatch.secondInnings);
+  const bannerTarget = activeMatch.target ?? activeMatch.firstInnings.runs + 1;
+  const bannerMatchDone = isBannerChase && isMatchFinished(activeMatch);
+  const bannerModelB =
+    isBannerChase && activeMatch.secondInnings
+      ? (bannerMatchDone ? getLockedWinnerCall(activeMatch) : null) ??
+        calculateModelB({
+          overs: activeMatch.secondInnings.overs,
+          runs: activeMatch.secondInnings.runs,
+          wickets: activeMatch.secondInnings.wickets,
+          target: bannerTarget,
+          battingFirstTeam: activeMatch.firstInnings.teamName,
+          chasingTeam: activeMatch.secondInnings.teamName,
+        })
+      : null;
+  const bannerWinningScore = bannerModelB ? Math.round(bannerModelB.projectedTotal) : null;
+  const bannerSuccessPercent = bannerModelB
+    ? calculateChaseSuccessPercent(bannerModelB, bannerTarget, bannerMatchDone)
+    : null;
+
   const fowText = isPastMode
     ? spotlightPast?.marginText
       ? `Latest Result: ${spotlightPast.matchTitle} — ${spotlightPast.marginText}`
@@ -697,10 +726,12 @@ export default function App() {
 
         {/* BOTTOM SECTION — WHATSAPP + FOW + TICKER + DISCLAIMER + FOOTER */}
         <footer className="w-full border-t-[2px] border-[#FFD700]/75 pt-1 pb-1 px-8 flex flex-col items-center justify-end shrink-0 relative bg-black">
-          {/* Eye-catching WhatsApp Banner with WINNING SCORE ? and SUCCESS PERCENTAGE ? */}
+          {/* Eye-catching WhatsApp Banner with WINNING SCORE and SUCCESS PERCENTAGE */}
           <WhatsAppBanner
             phone="+91 9946263676"
             showPredictionPrompts
+            winningScore={bannerWinningScore}
+            successPercent={bannerSuccessPercent}
           />
 
           {/* Fall of Wickets */}
