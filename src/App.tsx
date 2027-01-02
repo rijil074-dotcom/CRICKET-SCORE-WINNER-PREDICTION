@@ -22,7 +22,11 @@ import {
   savePastPredictions,
 } from './data/demoData';
 import { formatOversDisplay } from './lib/models';
-import { recordMatchPredictions } from './lib/predictionLock';
+import {
+  mergeServerHistory,
+  recordMatchPredictions,
+  ServerMatchLock,
+} from './lib/predictionLock';
 import {
   fetchSportScoreLiveMatches,
   fetchSportScoreMatchDetail,
@@ -91,6 +95,7 @@ export default function App() {
   const [showVisitorAd, setShowVisitorAd] = useState<boolean>(false);
   const [audioMuted, setAudioMuted] = useState<boolean>(false);
   const [controlsVisible, setControlsVisible] = useState<boolean>(false);
+  const [, setHistoryVersion] = useState<number>(0);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const userMutedRef = useRef<boolean>(false);
@@ -142,8 +147,26 @@ export default function App() {
     };
   }, []);
 
-  // Poll SportScore API: match list every 15s + active live match detail every 15s
+  // Poll server-recorded history (./api/history) and SportScore API every 15s
   const pollSportScore = useCallback(async () => {
+    try {
+      const histRes = await fetch('./api/history', { cache: 'no-store' });
+      if (histRes.ok) {
+        const contentType = histRes.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const histJson = (await histRes.json()) as {
+            ok?: boolean;
+            records?: Record<string, ServerMatchLock>;
+          };
+          if (histJson.ok && histJson.records && mergeServerHistory(histJson.records)) {
+            setHistoryVersion((v) => v + 1);
+          }
+        }
+      }
+    } catch {
+      // Static-only hosting (e.g., GitHub Pages) has no /api/history — fall back to localStorage silently
+    }
+
     const listResult = await fetchSportScoreLiveMatches();
 
     if (listResult.ok) {

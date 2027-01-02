@@ -94,6 +94,127 @@ export function isFirstInningsFinished(match: MatchData): boolean {
   );
 }
 
+export interface ServerMatchLock {
+  matchId?: string;
+  matchTitle?: string;
+  lastUpdatedAt?: string;
+  lastCompletedOverScore?: number;
+  lastCompletedOver?: number;
+  lastCompletedOverRuns?: number;
+  lastCompletedOverWickets?: number;
+  lastLiveScore?: number;
+  lastLiveOver?: number;
+  lastLiveRuns?: number;
+  lastLiveWickets?: number;
+  frozenScore?: number;
+  frozenAtOver?: number;
+  frozenAtRuns?: number;
+  frozenAtWickets?: number;
+  isFirstInningsLocked?: boolean;
+  firstInningsCheckpoints?: Record<string | number, ProjectedScoreCheckpoint>;
+  frozenWinnerCall?: ModelBResult;
+  frozenWinnerAtOver?: number;
+  frozenWinnerRuns?: number;
+  frozenWinnerWickets?: number;
+  lastWinnerText?: string;
+  winnerStreakOver?: number;
+  winnerStreakRuns?: number;
+  winnerStreakWickets?: number;
+  winnerStreakInitializedFromWorm?: boolean;
+  isMatchLocked?: boolean;
+}
+
+/**
+ * Merges server-recorded match history into localStorage so late-joining viewers
+ * immediately see every checkpoint (5..40 step 5, 41..49 step 1) and the true flip over
+ * recorded on the server before they opened the page.
+ */
+export function mergeServerHistory(records: Record<string, ServerMatchLock>): boolean {
+  if (!records || typeof records !== 'object') return false;
+  const store = loadStore();
+  let changed = false;
+
+  for (const [matchId, srv] of Object.entries(records)) {
+    if (!srv || typeof srv !== 'object') continue;
+    const local: MatchProjectionLock = store[matchId] ?? {
+      isFirstInningsLocked: false,
+      isMatchLocked: false,
+    };
+
+    // Merge first-innings checkpoint history (prefer server checkpoints to fill all earlier overs)
+    if (srv.firstInningsCheckpoints && typeof srv.firstInningsCheckpoints === 'object') {
+      const mergedCps: Record<number, ProjectedScoreCheckpoint> = {
+        ...(local.firstInningsCheckpoints ?? {}),
+      };
+      for (const [ovKey, cp] of Object.entries(srv.firstInningsCheckpoints)) {
+        const ov = Number(ovKey);
+        if (!CHECKPOINT_SET.has(ov) || !cp) continue;
+        const prev = mergedCps[ov];
+        if (!prev) {
+          mergedCps[ov] = cp;
+          changed = true;
+        }
+      }
+      local.firstInningsCheckpoints = mergedCps;
+    }
+
+    // Adopt server's frozen first-innings lock if local does not have one yet
+    if (srv.isFirstInningsLocked && !local.isFirstInningsLocked) {
+      if (srv.frozenScore !== undefined) local.frozenScore = srv.frozenScore;
+      if (srv.frozenAtOver !== undefined) local.frozenAtOver = srv.frozenAtOver;
+      if (srv.frozenAtRuns !== undefined) local.frozenAtRuns = srv.frozenAtRuns;
+      if (srv.frozenAtWickets !== undefined) local.frozenAtWickets = srv.frozenAtWickets;
+      local.isFirstInningsLocked = true;
+      changed = true;
+    }
+
+    // Adopt server's last completed over / live fallback if earlier or missing
+    if (
+      srv.lastCompletedOverScore !== undefined &&
+      (local.lastCompletedOver === undefined ||
+        (srv.lastCompletedOver !== undefined && srv.lastCompletedOver > local.lastCompletedOver))
+    ) {
+      local.lastCompletedOverScore = srv.lastCompletedOverScore;
+      local.lastCompletedOver = srv.lastCompletedOver;
+      local.lastCompletedOverRuns = srv.lastCompletedOverRuns;
+      local.lastCompletedOverWickets = srv.lastCompletedOverWickets;
+      changed = true;
+    }
+
+    // Adopt server's winner streak when it was initialized from worm or started earlier / matches a flip
+    if (
+      srv.winnerStreakOver !== undefined &&
+      srv.winnerStreakOver < 50 &&
+      (local.winnerStreakOver === undefined ||
+        (srv.winnerStreakInitializedFromWorm && !local.winnerStreakInitializedFromWorm) ||
+        (srv.lastWinnerText &&
+          srv.lastWinnerText === local.lastWinnerText &&
+          srv.winnerStreakOver < local.winnerStreakOver))
+    ) {
+      local.winnerStreakOver = srv.winnerStreakOver;
+      local.winnerStreakRuns = srv.winnerStreakRuns;
+      local.winnerStreakWickets = srv.winnerStreakWickets;
+      if (srv.lastWinnerText) local.lastWinnerText = srv.lastWinnerText;
+      if (srv.winnerStreakInitializedFromWorm) local.winnerStreakInitializedFromWorm = true;
+      changed = true;
+    }
+
+    if (srv.isMatchLocked && !local.isMatchLocked) {
+      if (srv.frozenWinnerCall) local.frozenWinnerCall = srv.frozenWinnerCall;
+      if (srv.frozenWinnerAtOver !== undefined) local.frozenWinnerAtOver = srv.frozenWinnerAtOver;
+      if (srv.frozenWinnerRuns !== undefined) local.frozenWinnerRuns = srv.frozenWinnerRuns;
+      if (srv.frozenWinnerWickets !== undefined) local.frozenWinnerWickets = srv.frozenWinnerWickets;
+      local.isMatchLocked = true;
+      changed = true;
+    }
+
+    store[matchId] = local;
+  }
+
+  if (changed) saveStore(store);
+  return changed;
+}
+
 export function isMatchFinished(match: MatchData): boolean {
   if (match.phase === 'completed') return true;
   if (!match.secondInnings) return false;
